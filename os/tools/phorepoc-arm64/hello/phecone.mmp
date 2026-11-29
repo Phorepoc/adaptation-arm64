@@ -1,0 +1,15 @@
+// Copyright The Phorepoc Authors
+// SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-or-later
+
+// phecone.mmp -- plan L10b (round 9): the smallest REAL CONE client (phecone.cpp). Our own.
+// Provenance: basis: none (our own). derived: our own. not-read: n/a.
+TARGET		phecone.exe
+TARGETTYPE	exe
+UID		0 0xE7015A04
+SOURCEPATH	.
+SOURCE		phecone.cpp
+OS_LAYER_SYSTEMINCLUDE_SYMBIAN
+LIBRARY		euser.lib
+LIBRARY		ws32.lib
+LIBRARY		gdi.lib
+LIBRARY		cone.lib

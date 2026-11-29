@@ -1,0 +1,14 @@
+// Copyright The Phorepoc Authors
+// SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-or-later
+
+// phetapwin.mmp -- plan L10: the smallest WSERV pointer client (phetapwin.cpp). Our own.
+// Provenance: basis: none (our own). derived: our own. not-read: n/a.
+TARGET		phetapwin.exe
+TARGETTYPE	exe
+UID		0 0xE7015A02
+SOURCEPATH	.
+SOURCE		phetapwin.cpp
+OS_LAYER_SYSTEMINCLUDE_SYMBIAN
+LIBRARY		euser.lib
+LIBRARY		ws32.lib
+LIBRARY		gdi.lib

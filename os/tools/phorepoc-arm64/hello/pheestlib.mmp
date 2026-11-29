@@ -1,0 +1,14 @@
+// Copyright The Phorepoc Authors
+// SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-or-later
+
+// pheestlib.mmp -- plan L10d (round 12): ESTLIB run check (pheestlib.cpp). Our own.
+// Provenance: basis: none (our own). derived: our own. not-read: n/a.
+TARGET		pheestlib.exe
+TARGETTYPE	exe
+UID		0 0xE7015A06
+SOURCEPATH	.
+SOURCE		pheestlib.cpp
+OS_LAYER_SYSTEMINCLUDE_SYMBIAN
+SYSTEMINCLUDE	/epoc32/include/libc
+LIBRARY		estlib.lib
+LIBRARY		euser.lib

@@ -1,0 +1,16 @@
+// Copyright The Phorepoc Authors
+// SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-or-later
+
+// pheopenc.mmp -- plan L10d (round 12): the smallest REAL Open C program (pheopenc.cpp). Our own.
+// Provenance: basis: none (our own). derived: our own. not-read: n/a.
+TARGET		pheopenc.exe
+TARGETTYPE	exe
+UID		0 0xE7015A05
+SOURCEPATH	.
+SOURCE		pheopenc.cpp
+OS_LAYER_SYSTEMINCLUDE_SYMBIAN
+OS_LAYER_LIBC_SYSTEMINCLUDE
+STATICLIBRARY	libcrt0.lib
+LIBRARY		libc.lib
+LIBRARY		libpthread.lib
+LIBRARY		euser.lib

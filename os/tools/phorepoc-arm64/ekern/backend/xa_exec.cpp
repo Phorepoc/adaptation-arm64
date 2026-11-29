@@ -1,0 +1,609 @@
+// Copyright The Phorepoc Authors
+// SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-or-later
+
+// xa_exec.cpp -- Phorepoc AArch64 (LP64), rung L6 slice 3: the user-mode side of the kernel.
+//   - the executive tables (the generated exec_kernel.h through execs.h, F13 form: TUintPtr words);
+//   - el0_sync: the svc exec dispatcher (the SVC ABI: svc #0, call number in w8, bit 31 = slow exec,
+//     arguments x0-x3, EF_A extra arguments = a block the third argument points at, result in x0) and the
+//     EL0 FP-access trap;
+//   - Arm64_EnterUser: a user thread's first entry to EL0 (kernel/x86/ckernel.cia EpocThreadFunction shape);
+//   - board_switch_as: the address-space switch the scheduler makes (TTBR0 + ASID; the flexible model's
+//     DoProcessSwitch, memmodel/epoc/flexible/x86/xsched.cia shape).
+// Provenance: basis: kernel/x86/ckernel.cia + cexec.cia, memmodel/epoc/flexible/x86/xsched.cia (EPL-1.0: the
+//   create-info copy, entry reason, first-thread/reentry choice, the exec-table walk and flag meanings from
+//   nkern.h); Arm ARM D1.10/D5 (ESR EC 0x15, TTBR0 ASID field, SPSR EL0t). derived: adapted (our own code).
+//   not-read: Linux arch/arm64 (GPL). A64_TODO = honest first cut.
+#define INCLUDED_FROM_ASM		// memmodel.h: DMemModelProcess::iOsAsid readable by the scheduler hook
+#include <memmodel.h>
+#include <kernel/cache.h>
+#include <u32std.h>
+#include "mmu.h"
+
+extern "C" void kputs(const char*);
+extern "C" void fpu_trap(void);
+
+/******************************************************************************
+ * Executive tables (kernel/x86/cexec.cia: plain C arrays from the generated exec_kernel.h)
+ ******************************************************************************/
+GLREF_C TInt CalcKernelHeapUsed();
+void GetLatencyValues(TInt aMode, TInt& aCount, TInt* aDest);
+void KernMsgTest();
+void InvalidExecHandler();
+void InvalidFastExec();
+void PreprocessHandler();
+
+#define __GEN_KERNEL_EXEC_CODE__
+#include "execs.h"
+
+void InvalidFastExec() { InvalidExecHandler(); }
+// The exec table's PreprocessHandler slot: never called through the table; el0_sync does EF_P itself
+// (Arm64Preprocess, L7).
+void PreprocessHandler() { NKFault("A64_TODO PreprocessHandler", 0); }
+
+// kernel/win32/cexec.cpp + kernel/x86/cexec.cia arch handlers
+void InvalidExecHandler() { K::PanicKernExec(EInvalidSystemCall); }
+void KernMsgTest() {}
+void GetLatencyValues(TInt, TInt& aCount, TInt*) { aCount = 0; }	// no latency instrumentation
+TInt ExecHandler::SetFloatingPointMode(TFloatingPointMode, TFloatingPointRoundingMode) { return KErrNotSupported; }	// A64_TODO FPCR
+TInt ExecHandler::BreakPoint() { return 0; }
+TInt ExecHandler::ProfileStart(TInt) { return 0; }
+TInt ExecHandler::ProfileEnd(TInt) { return 0; }
+
+/******************************************************************************
+ * The svc dispatcher
+ ******************************************************************************/
+struct SA64UserFrame		// vectors.S SAVE_EL0 (288 bytes)
+	{
+	TUint64 iX[31];
+	TUint64 iElr;
+	TUint64 iSpsr;
+	TUint64 iSpEl0;
+	TUint64 iTpidrEl0;
+	TUint64 iPad;
+	};
+__ASSERT_COMPILE(sizeof(SA64UserFrame) == 288);
+
+typedef TUintPtr (*TA64Exec)(TUintPtr, TUintPtr, TUintPtr, TUintPtr, TUintPtr, TUintPtr, TUintPtr, TUintPtr);
+
+extern "C" TBool Arm64_CallerIsUser()
+	{
+	DThread* t = TheCurrentThread;
+	return t && t->iThreadType == EThreadUser;
+	}
+
+/******************************************************************************
+ * Exceptions (kernel/x86/ckernel.cpp Exc::Dispatch / Exc::Fault shape, EPL-1.0). The arch exception record is
+ * TArm64ExcInfo: the EL0 frame + ESR/FAR. A user thread that faults is panicked KERN-EXEC 3 (ECausedException);
+ * a system-critical/permanent one, or one holding a fast mutex, faults the kernel.
+ * User exception handlers (L8): IsExceptionHandled -> the reentry point with KModuleEntryReasonException.
+ * A64_TODO: kernel-mode (EL1) aborts through here (today vectors.S exc_fatal), demand paging.
+ ******************************************************************************/
+struct TArm64ExcInfo
+	{
+	SA64UserFrame* iFrame;
+	TUint64 iEsr;
+	TUint64 iFar;
+	};
+
+// The user-visible exception record (the AArch64 sibling of x86's pushed TX86ExcInfo): the first word is the
+// TExcType, as User::HandleException reads it; then the full EL0 register state, so euser can resume.
+struct SA64UserExcInfo
+	{
+	TUint32 iType;
+	TUint32 iPad;
+	TUint64 iEsr;
+	TUint64 iFar;
+	TUint64 iX[31];
+	TUint64 iSp;
+	TUint64 iPc;
+	TUint64 iSpsr;
+	};
+
+static void PrintRomAddr(const char* aWhat, TLinAddr aAddr);
+static void DumpExcInfo(const TArm64ExcInfo& aX)
+	{
+	Kern::Printf("arm64 exception: ESR %lx (EC %x) PC %lx FAR %lx SP_EL0 %lx LR %lx", aX.iEsr,
+		(TUint)(aX.iEsr >> 26) & 0x3f, aX.iFrame->iElr, aX.iFar, aX.iFrame->iSpEl0, aX.iFrame->iX[30]);
+	PrintRomAddr("PC", aX.iFrame->iElr);		// (P64-14) the image + offset: an address maps only within its build
+	PrintRomAddr("LR", aX.iFrame->iX[30]);
+	// (round 6) the thread + the argument registers: enough to tell which caller passed what
+	Kern::Printf("  thread %O x0 %lx x1 %lx x2 %lx x3 %lx x19 %lx x20 %lx x29 %lx", TheCurrentThread,
+		aX.iFrame->iX[0], aX.iFrame->iX[1], aX.iFrame->iX[2], aX.iFrame->iX[3], aX.iFrame->iX[19], aX.iFrame->iX[20],
+		aX.iFrame->iX[29]);
+	{	// (P64-12) the caller chain: the frame records (x29 -> {fp, lr}) of the faulting thread, each address first
+		// translated by the MMU as an EL0 read (AT S1E0R; PAR bit 0 = would fault -> stop): which caller passed
+		// matrixmenu's vfprintf its bad %s
+	TUint64 fp = aX.iFrame->iX[29];
+	Kern::Printf("  frames:");
+	for (TInt i = 0; i < 8 && fp && !(fp & 7); ++i)
+		{
+		TUint64 par;
+		__asm__ __volatile__("at s1e0r, %1; isb; mrs %0, par_el1" : "=r"(par) : "r"(fp));
+		if (par & 1)
+			break;
+		const TUint64 nfp = ((const volatile TUint64*)fp)[0], lr = ((const volatile TUint64*)fp)[1];
+		Kern::Printf("   #%d lr %lx", i, lr);
+		if (nfp <= fp)
+			break;
+		fp = nfp;
+		}
+	// and a stack scan (frame pointers are omitted at -O2): the first 24 words above SP_EL0 that point into the
+	// ROM's code (0x180000000..0x190000000) -- return addresses, outermost last
+	TUint64 sp = aX.iFrame->iSpEl0 & ~7ull;
+	TInt found = 0;
+	for (TInt w = 0; w < 1024 && found < 24; ++w, sp += 8)
+		{
+		if ((sp & 0xfff) == 0 || w == 0)
+			{
+			TUint64 par;
+			__asm__ __volatile__("at s1e0r, %1; isb; mrs %0, par_el1" : "=r"(par) : "r"(sp));
+			if (par & 1)
+				break;
+			}
+		const TUint64 v = *(const volatile TUint64*)sp;
+		if (v >= 0x180000000ull && v < 0x190000000ull)
+			{
+			Kern::Printf("   sp+%x: %lx", (TUint)(w * 8), v);
+			PrintRomAddr("  ", v);
+			++found;
+			}
+		}
+	}
+	{	// the faulting address walked again by the MMU in this thread's address space (PAR_EL1 bit 0 = still a fault;
+		// else the PA + attributes): tells a missing mapping from an ordering/TLB problem
+	TUint64 par;
+	__asm__ __volatile__("at s1e0w, %1; isb; mrs %0, par_el1" : "=r"(par) : "r"(aX.iFar));
+	TUint64 ttbr0; __asm__ __volatile__("mrs %0, ttbr0_el1" : "=r"(ttbr0));
+	Kern::Printf("  AT S1E0W(FAR) PAR %lx TTBR0 %lx", par, ttbr0);
+	if (aX.iFar >= KUserWindowBase && aX.iFar < KUserMemoryLimit)
+		{
+		const TInt asid = ((DMemModelProcess*)TheCurrentThread->iOwningProcess)->OsAsid();
+		const TPde pde = *Mmu::PageDirectoryEntry(asid, aX.iFar);
+		Kern::Printf("  PDE(FAR) kernel %lx this process (asid %d) %lx", (TUint64)*Mmu::PageDirectoryEntry(KKernelOsAsid, aX.iFar),
+			asid, (TUint64)pde);
+		const TPhysAddr ptPa = pde & KPdePtePhysAddrMask;
+		SPageInfo* ppi = SPageInfo::SafeFromPhysAddr(ptPa);
+		const TUint slot = ppi ? ppi->Index() : 0;
+		// P64-7 (boot 3075): the slot's window address was unmapped, and the bootstrap linear map does not reach the
+		// PT's PA. PT0 maps itself at KPageTableBase: its entry `slot` (only slots of the first 2 MB) = the window's own
+		// mapping of that PT; plus the page's type / owner (a page-table page from the allocator, or something else?)
+		const TPte winPte = slot < (KChunkSize >> KPageShift) ? ((const TPte*)KPageTableBase)[slot] : 0;
+		Kern::Printf("  PT pa %lx: SPageInfo %s type %d paged %d owner %lx index %x; PT0[slot] %lx", (TUint64)ptPa,
+			ppi ? "ok" : "NONE", ppi ? (TInt)ppi->Type() : -1, ppi ? (TInt)ppi->PagedState() : -1,
+			ppi ? (TUint64)(TLinAddr)ppi->Owner() : 0, slot, (TUint64)winPte);
+		{	// boot 3078: PT0[0xE1] = 0 for an EManaged PT page. One hole or a range? populated slots, and slot-4..slot+4
+		const TPte* pt0 = (const TPte*)KPageTableBase;
+		TInt used = 0, last = -1;
+		for (TInt j = 0; j < (TInt)(KChunkSize >> KPageShift); ++j)
+			if (pt0[j] & 1) { ++used; last = j; }
+		Kern::Printf("  PT0: %d slots mapped, highest %x", used, last);
+		// boot 3081 (D107): this PT was committed as slot 0xAC (PT0[0xAC] maps it) but reads index 0xE1 here. Each
+		// post-boot slot's page: does its SPageInfo index still equal its slot?
+		for (TInt j = 0xa8; j <= last && j < 0xbc; ++j)
+			if (pt0[j] & 1)
+				{
+				SPageInfo* q = SPageInfo::SafeFromPhysAddr(pt0[j] & KPdePtePhysAddrMask);
+				Kern::Printf("  slot %x -> pa %lx: type %d index %x owner %lx", j, (TUint64)(pt0[j] & KPdePtePhysAddrMask),
+					q ? (TInt)q->Type() : -1, q ? q->Index() : 0, q ? (TUint64)(TLinAddr)q->Owner() : 0);
+				}
+		// boot 3079: only the bootstrap's 0..0xBB. Does the kernel write the table the MMU walks? the kernel PD's
+		// window PDE (what Map() follows) vs the PT0 page the window's own slots point at
+		Kern::Printf("  window PDE (kernel PD) %lx; PT0[0] %lx PT0[1] %lx; TTBR1 %lx", (TUint64)*Mmu::PageDirectoryEntry(KKernelOsAsid, KPageTableBase),
+			(TUint64)pt0[0], (TUint64)pt0[1], ({ TUint64 t; __asm__ __volatile__("mrs %0, ttbr1_el1" : "=r"(t)); t; }));
+		for (TInt j = (TInt)slot - 4; j <= (TInt)slot + 4; ++j)
+			if (j >= 0 && j < (TInt)(KChunkSize >> KPageShift))
+				Kern::Printf("  PT0[%x] %lx", j, (TUint64)pt0[j]);
+		}
+		TPte* pt = (pde & 3) == 3 && (winPte & 1) ?(TPte*)(KPageTableBase + ((TLinAddr)slot << KPageShift)) : NULL;
+		if (pt)
+			{	// FAR's PTE, and the first populated entries of that table (which part of its 2 MB is mapped)
+			const TUint i = (aX.iFar & KChunkMask) >> KPageShift;
+			Kern::Printf("  PT %lx: PTE[%d] %lx", (TUint64)(TLinAddr)pt, i, (TUint64)pt[i]);
+			TInt shown = 0;
+			for (TUint j = 0; j < (KChunkSize >> KPageShift) && shown < 4; ++j)
+				if (pt[j]) { Kern::Printf("  PTE[%d] %lx", j, (TUint64)pt[j]); ++shown; }
+			}
+		}
+	}
+	// + the ROM-code words on the user stack (a backtrace without frame pointers; addr2line against the ROM map)
+	// (no fault recovery in K::USafeRead yet: only the rest of SP's own page, which is mapped)
+	TUint64 w[96];
+	const TUint64 sp = aX.iFrame->iSpEl0;
+	TInt n = (TInt)((((sp | (KPageSize - 1)) + 1) - sp) / 8);
+	if (n > 96) n = 96;
+	if (sp >= KUserWindowBase && sp < KRomLinearBase && !(sp & 7)
+			&& Kern::SafeRead((const TAny*)sp, w, n * 8) == NULL)
+		for (TInt i = 0; i < n; ++i)
+			if (w[i] >= KRomLinearBase && w[i] < KRomLinearBase + 0x4000000)
+				Kern::Printf("  ustack +%x: %lx", i * 8, w[i]);
+	}
+
+static TExcType EsrToType(TUint64 aEsr)
+	{
+	switch ((aEsr >> 26) & 0x3f)
+		{
+	// instruction / data abort = EExcPageFault: kernel/arm/ckernel.cpp hands EVERY user exception to the handler as
+	// type 12 (EExcPageFault), and kernel/x86/ckernel.cpp VectorToType maps vector 14 (page fault) to it as well
+	// (2026-11-28: was EExcAccessViolation, x86 vector 13's; pheexctest expects the page fault)
+	case 0x20: case 0x21: return EExcPageFault;		// instruction abort
+	case 0x24: case 0x25: return EExcPageFault;		// data abort
+	case 0x22: case 0x26: return EExcAlignment;		// PC / SP alignment
+	case 0x00: return EExcInvalidOpCode;			// unknown (undefined instruction)
+	case 0x3c: return EExcBreakPoint;				// brk
+	default: return EExcGeneral;
+		}
+	}
+
+// an EL0 write to aAddr would translate (AT S1E0W, PAR_EL1.F = bit 0 clear)
+static TBool UserWritable(TLinAddr aAddr)
+	{
+	TUint64 par;
+	asm volatile("at s1e0w, %1\n\tisb\n\tmrs %0, par_el1" : "=r"(par) : "r"(aAddr) : "memory");
+	return !(par & 1);
+	}
+
+void Exc::Dispatch(TAny* aPtr, NThread*)
+	{
+	TArm64ExcInfo& x = *(TArm64ExcInfo*)aPtr;
+	DThread* pT = TheCurrentThread;
+	TExcTrap* xt = pT->iExcTrap;
+	if (xt)
+		(*xt->iHandler)(xt, pT, aPtr);		// the thread handles exceptions (e.g. the IPC copy traps)
+	if (NKern::HeldFastMutex())				// held a fast mutex when the exception occurred
+		Exc::Fault(aPtr);
+	NKern::LockSystem();
+	if (pT->iThreadType == EThreadUser && x.iFrame)
+		{
+		const TExcType type = EsrToType(x.iEsr);
+		if (pT->IsExceptionHandled(type))
+			{
+			// the thread's own handler (User::SetExceptionHandler; x86 PushExcInfoOnUserStack + the reentry with
+			// KModuleEntryReasonException): an SA64UserExcInfo block below the user sp, then the process's
+			// reentry point (_E32Startup) runs User::HandleException(block) and resumes from the block
+			pT->iFlags |= KThreadFlagLastChance;
+			NKern::UnlockSystem();
+			SA64UserFrame& f = *x.iFrame;
+			SA64UserExcInfo info;
+			info.iType = (TUint32)type;
+			info.iPad = 0;
+			info.iEsr = x.iEsr;
+			info.iFar = x.iFar;
+			memcpy(info.iX, f.iX, sizeof(info.iX));
+			info.iSp = f.iSpEl0;
+			info.iPc = f.iElr;
+			info.iSpsr = f.iSpsr;
+			const TLinAddr block = (f.iSpEl0 - sizeof(SA64UserExcInfo)) & ~(TLinAddr)15;
+			// (P64-14) the record goes below the user sp; after a stack overflow (the usual fault) that page is not
+			// mapped and the copy faulted at EL1 = a system crash (boot 3168; no kernel fault recovery yet: A64_TODO in
+			// xa_kernel.cpp). Probe both ends as EL0 writes first; unwritable -> as the real kernel ends up: the thread
+			// gets no handler call, and the exception takes the unhandled path below
+			if (!UserWritable(block) || !UserWritable(block + sizeof(info) - 1))
+				{
+				NKern::LockSystem();
+				goto unhandled;
+				}
+			kumemput((TAny*)block, &info, sizeof(info));
+			f.iSpEl0 = block;
+			f.iElr = (TUint64)pT->iOwningProcess->iReentryPoint;
+			f.iX[0] = KModuleEntryReasonException;
+			f.iX[1] = block;
+			return;
+			}
+		}
+unhandled:
+	if (pT->iFlags & (KThreadFlagSystemCritical|KThreadFlagSystemPermanent))
+		Exc::Fault(aPtr);
+	NKern::UnlockSystem();
+	TUint m = DKernelEventHandler::Dispatch(EEventHwExc, aPtr, NULL);
+	if (m & DKernelEventHandler::EExcHandled)
+		return;
+	DumpExcInfo(x);
+	(void)EsrToType;
+	K::PanicKernExec(ECausedException);		// KERN-EXEC 3
+	}
+
+EXPORT_C void Exc::Fault(TAny* aPtr)
+	{
+	TArm64ExcInfo& x = *(TArm64ExcInfo*)aPtr;
+	DumpExcInfo(x);
+	TheSuperPage().iKernelExcId = (TInt)EsrToType(x.iEsr);
+	Kern::Fault("Exception", K::ESystemException);
+	}
+
+static void UserFault(SA64UserFrame* aF, TUint64 aEsr)
+	{
+	TArm64ExcInfo x;
+	x.iFrame = aF;
+	x.iEsr = aEsr;
+	__asm__ __volatile__("mrs %0, far_el1" : "=r"(x.iFar));
+	__asm__ __volatile__("msr daifclr, #2" : : : "memory");	// thread context, interrupts on (as an exec)
+	Exc::Dispatch(&x, NULL);
+	__asm__ __volatile__("msr daifset, #2" : : : "memory");
+	}
+
+// EF_P (kernel/win32/cexec.cpp Win32PreprocessHandler shape): with the system lock held, turn the handle in the
+// first argument into the kernel object (flags' low 6 bits = object type + 1, or an IPC message kind).
+static void Arm64Preprocess(TUintPtr* aArgs, TUint32 aFlags)
+	{
+	DThread* t = TheCurrentThread;
+	aFlags &= 0x3f;
+	if (aFlags >= EIpcMessageD)
+		{
+		RMessageK* m = RMessageK::MessageK((TInt)aArgs[0], t);
+		if (m == NULL || (aFlags != EIpcMessageD && m->iFunction == RMessage2::EDisConnect))
+			K::PanicCurrentThread(EBadMessageHandle);
+		// LP64: the handle is the RMessageK's 32-bit offset in the kernel window (F8 KPack32), not its address as on
+		// the 32-bit ports, so the handler gets the unpacked pointer (L8: MessageComplete faulted on the raw handle)
+		aArgs[0] = (aFlags == EIpcClient) ? (TUintPtr)m->iClient : (TUintPtr)m;
+		return;
+		}
+	DObject* obj = Kern::ObjectFromHandle(t, (TInt)aArgs[0], TObjectType(TInt(aFlags) - 1));
+	if (obj)
+		aArgs[0] = (TUintPtr)obj;
+	else
+		K::PanicCurrentThread(EBadHandle);
+	}
+
+// L8: run the current thread's queued TUserModeCallbacks on the way back to EL0 (nkernsmp/x86/vectors.cia
+// run_user_mode_callbacks: the TClientRequest completions -- Kern::QueueRequestComplete signals the thread and
+// queues the callback that writes the TRequestStatus; without this a completed request stays KRequestPending).
+// Entered and left with interrupts off; runs the callbacks in a critical section with interrupts on.
+extern "C" void el0_user_callbacks()
+	{
+	NThreadBase* t = NKern::CurrentThread();
+	while ((TLinAddr)t->iUserModeCallbacks >= 4)	// 1 = the thread is exiting (callbacks moved / cancelled)
+		{
+		__asm__ __volatile__("msr daifclr, #2" : : : "memory");
+		NKern::ThreadEnterCS();
+		TUserModeCallback* l = (TUserModeCallback*)__e32_atomic_swp_ord_ptr(&t->iUserModeCallbacks, NULL);
+		while (l)
+			{
+			TUserModeCallback* cb = l;
+			l = l->iNext;
+			cb->iNext = KUserModeCallbackUnqueued;
+			__e32_memory_barrier();
+			cb->iFunc(cb, EUserModeCallbackRun);
+			}
+		NKern::ThreadLeaveCS();
+		__asm__ __volatile__("msr daifset, #2" : : : "memory");
+		}
+	}
+
+// (P64-14) the code segment holding aAddr, named: "libc.dll+48be0" -- an address alone only maps within the very build
+// that printed it (the kernel's size moves every ROM image). The kernel's own lookup (Kern::CodeSegFromAddress under
+// the code-seg mutex; callers run in thread context without the system lock). A first cut walked aboot's ROM
+// directory tree and faulted / hung on it (boots 3177, 3178, 3182); called from the exit dump too, the mutex wait
+// hung the panic path (boots 3184-3186): the exception dump only.
+static void PrintRomAddr(const char* aWhat, TLinAddr aAddr)
+	{
+	if (NKern::HeldFastMutex() || NKern::KernelLocked())
+		return;
+	Kern::AccessCode();
+	DCodeSeg* s = Kern::CodeSegFromAddress(aAddr, TheCurrentThread->iOwningProcess);
+	if (s && aAddr >= s->iRunAddress)
+		Kern::Printf("  [addr] %s = %S+%x", aWhat, &s->iRootName, (TUint)(aAddr - s->iRunAddress));
+	Kern::EndAccessCode();
+	}
+
+// bring-up (L9): the last EL0 entry frame per CPU, for the exit print (F72): where a panicking thread called from
+// (2026-11-27) per CPU: one shared slot lost a self-panicking thread's frame to another CPU's entry (efile.exe::Main
+// USER 0, boot 3254: the slot held efile's LoaderThread, entered on another CPU in between)
+static SA64UserFrame* volatile LastEl0FrameC[KMaxCpus];
+static NThread* volatile LastEl0ThreadC[KMaxCpus];
+static TUint64 LastEl0PcC[KMaxCpus], LastEl0LrC[KMaxCpus];	// copied at entry: the exit dump never reads another thread's frame/DThread (review 2026-11-27)
+extern "C" void A64RomWhere(const char* aWhat, TUint64 aAddr) __attribute__((weak));
+extern "C" void Arm64_DumpUserCaller()
+	{
+	const TInt c = NKern::CurrentCpu();
+	SA64UserFrame* f = LastEl0FrameC[c];
+	if (!f) { Kern::Printf("  [exit] no EL0 frame"); return; }
+	if (LastEl0ThreadC[c] != NKern::CurrentThread())
+		{	// another thread's frame: its stack is in ANOTHER process's address space (or gone) -- reading it through
+			// kumemget took a kernel data abort (L9 round 3: FAR 0x1_0040_db94 after a WSERV panic). Print nothing.
+		Kern::Printf("  [exit] (no EL0 frame of this thread)");
+		// (2026-11-27) the last EL0 entry is most often the KILLER (RThread::Panic/Kill on this thread: efile.exe::Main
+		// USER 0 on a phone board, boots 3252-3253): its name + PC/LR -- the frame is on its kernel stack (the kernel's
+		// address space), only its user stack is out of reach
+		Kern::Printf("  [exit] last EL0 entry on this CPU: PC %08x%08x LR %08x%08x", (TUint)(LastEl0PcC[c] >> 32), (TUint)LastEl0PcC[c],
+			(TUint)(LastEl0LrC[c] >> 32), (TUint)LastEl0LrC[c]);
+		if (A64RomWhere) { A64RomWhere("PC", LastEl0PcC[c]); A64RomWhere("LR", LastEl0LrC[c]); }
+		return;
+		}
+	Kern::Printf("  [exit] user PC %08x%08x LR %08x%08x SP %08x%08x", (TUint)(f->iElr >> 32), (TUint)f->iElr,
+		(TUint)(f->iX[30] >> 32), (TUint)f->iX[30], (TUint)(f->iSpEl0 >> 32), (TUint)f->iSpEl0);
+	if (A64RomWhere) { A64RomWhere("PC", f->iElr); A64RomWhere("LR", f->iX[30]); }
+	const TUint64* sp = (const TUint64*)f->iSpEl0;
+	// (round 20) only up to the end of SP's page: a thread near its stack top (FeatMgrServer's exit at SP ..df80) read past
+	// the stack into the unmapped guard -- a kernel data abort in kumemget
+	TInt lim = (TInt)((0x1000 - (f->iSpEl0 & 0xfff)) / 8);
+	// (2026-11-27) up to the thread's own stack top when SP lies in its user stack (mapped through to the top): the page
+	// end alone cut mdsserver's heap panic at euser's frames (SP ..af90: 14 words, the caller beyond)
+	const TLinAddr run = TheCurrentThread->iUserStackRunAddress, top = run + TheCurrentThread->iUserStackSize;
+	if (run && f->iSpEl0 >= run && f->iSpEl0 < top) lim = (TInt)((top - f->iSpEl0) / 8);
+	for (TInt i = 0, n = 0; i < 1024 && i < lim && n < 24; ++i)		// return addresses on the user stack (ROM code)
+		{
+		TUint64 w = 0;
+		if (kumemget(&w, sp + i, 8), (w >> 32) == 1 && (TUint32)w >= 0x80000000u)
+			{ Kern::Printf("  [exit] stack +%03x: %08x%08x", i * 8, (TUint)(w >> 32), (TUint)w); if (A64RomWhere) A64RomWhere("  ^", w); ++n; }
+		}
+	}
+
+extern "C" void el0_sync(SA64UserFrame* aF)
+	{
+	const TInt c = NKern::CurrentCpu(); LastEl0FrameC[c] = aF; LastEl0ThreadC[c] = NKern::CurrentThread(); LastEl0PcC[c] = aF->iElr; LastEl0LrC[c] = aF->iX[30];
+	TUint64 esr; __asm__ __volatile__("mrs %0, esr_el1" : "=r"(esr));
+	const TUint ec = (TUint)(esr >> 26) & 0x3f;
+	if (ec == 0x07)		// FP/SIMD access trapped (lazy FP context)
+		{
+		fpu_trap();
+		return;
+		}
+	if (ec != 0x15)		// not SVC64
+		{
+		UserFault(aF, esr);		// returns when the thread's own exception handler takes it (L8)
+		return;
+		}
+	const TUint32 n = (TUint32)aF->iX[8];
+	if (!(n & 0x80000000u))
+		{
+		// fast exec: interrupts stay off (nkern.h SFastExecTable: entry 0 = the implicit WaitForAnyRequest)
+		if (n == 0)
+			{
+			__asm__ __volatile__("msr daifclr, #2" : : : "memory");
+			NKern::WaitForAnyRequest();
+			__asm__ __volatile__("msr daifset, #2" : : : "memory");
+			return;
+			}
+		TA64Exec f = (n < (TUint32)EpocFastExecTable[0]) ? (TA64Exec)EpocFastExecTable[n] : (TA64Exec)&InvalidFastExec;
+		aF->iX[0] = (*f)(aF->iX[0], aF->iX[1], aF->iX[2], aF->iX[3], 0, 0, 0, 0);
+		return;
+		}
+	const TUint32 i = n & 0x7fffffffu;
+	TUint32 flags = 0;
+	TA64Exec f = (TA64Exec)EpocSlowExecTable[1];				// the invalid-exec handler
+	if (i < (TUint32)EpocSlowExecTable[0])
+		{
+		flags = (TUint32)EpocSlowExecTable[3 + 2*i];
+		f = (TA64Exec)EpocSlowExecTable[4 + 2*i];
+		}
+	TUintPtr a[8] = { aF->iX[0], aF->iX[1], aF->iX[2], aF->iX[3], 0, 0, 0, 0 };
+	TUintPtr extraArgs[8];
+	__asm__ __volatile__("msr daifclr, #2" : : : "memory");
+	if (flags & KExecFlagExtraArgMask)
+		{
+		// EF_A2..EF_A8 (nkernsmp/x86/vectors.cia slow_exec_extra_args): the THIRD argument points at a block of
+		// ((flags >> 26) & 7) + 1 words in user memory (TIpcArgs, SIpcCopyInfo, BTrace::SExecExtension); the
+		// dispatcher copies it to the kernel stack and passes the copy's address instead (a NULL pointer = zeros).
+		// LP64: the words are TUintPtr (the structs' LP64 layouts: TIpcArgs 5 x 8, SExecExtension 3 x 8, F65).
+		const TInt extra = (TInt)((flags >> 26) & 7) + 1;
+		if (a[2])
+			kumemget(extraArgs, (const TAny*)a[2], extra * (TInt)sizeof(TUintPtr));
+		else
+			memclr(extraArgs, extra * sizeof(TUintPtr));
+		a[2] = (TUintPtr)extraArgs;
+		}
+	// (2026-11-27) every PANIC through Exec::ThreadKill (User::Panic = the current-thread handle, RThread::Panic = another
+	// thread's): who, on which handle, from where. efile.exe::Main died USER 0 with no EL0 frame of its own (boots 3252-3255)
+	if (f == (TA64Exec)&ExecHandler::ThreadKill && (TInt)a[1] == EExitPanic)
+		{
+		TBuf8<KMaxFullName> n; TheCurrentThread->FullName(n);
+		Kern::Printf("  [kill] %S: panic handle %08x reason %d, PC %08x%08x LR %08x%08x", &n, (TUint)a[0], (TInt)a[2],
+			(TUint)(aF->iElr >> 32), (TUint)aF->iElr, (TUint)(aF->iX[30] >> 32), (TUint)aF->iX[30]);
+		if (A64RomWhere) { A64RomWhere("PC", aF->iElr); A64RomWhere("LR", aF->iX[30]); }
+		if ((TUint)a[0] == 0xffff8001u)	// a self-panic: this thread's own user stack (the caller of User::Panic)
+			Arm64_DumpUserCaller();
+		}
+	if (flags & KExecFlagClaim)
+		NKern::LockSystem();
+	if (flags & KExecFlagPreprocess)
+		Arm64Preprocess(a, flags);			// with the system lock held (EF_P always comes with EF_C)
+	TUintPtr r = (*f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+	if (flags & KExecFlagRelease)
+		NKern::UnlockSystem();
+	__asm__ __volatile__("msr daifset, #2" : : : "memory");
+	aF->iX[0] = r;
+	}
+
+/******************************************************************************
+ * First entry to user mode (kernel/x86/ckernel.cia EpocThreadFunction, epoc_user_thread)
+ ******************************************************************************/
+extern "C" void Arm64_InstallDeathLog();	// xa_variant.cpp: the [death] serial log (a DKernelEventHandler)
+void Arm64_EnterUser(DThread* aT, SThreadCreateInfo& aInfo)
+	{
+	Arm64_InstallDeathLog();
+	aT->iUserThreadState = DThread::EUserThreadRunning;
+	// fill the user stack with 0x29 (stack-usage measurement), then copy the creation info to its top
+	TUint8* top = (TUint8*)(aT->iUserStackRunAddress + aT->iUserStackSize);
+	memset((TAny*)aT->iUserStackRunAddress, 0x29, aT->iUserStackSize & ~0xF);
+	TUint8* usp = (TUint8*)((TLinAddr)(top - aInfo.iTotalSize) & ~(TLinAddr)0xF);
+	memcpy(usp, &aInfo, aInfo.iTotalSize);
+	DProcess* p = aT->iOwningProcess;
+	const TBool first = !!(aT->iFlags & KThreadFlagOriginal);
+	TLinAddr pc = first ? p->iCodeSeg->iEntryPtVeneer : p->iReentryPoint;
+	Kern::Printf("[el0] enter %s pc %lx usp %lx", first ? "first" : "other", (unsigned long)pc, (unsigned long)usp);
+	TLinAddr ksp = ((TLinAddr)aT->iSupervisorStack + aT->iSupervisorStackSize) & ~(TLinAddr)0xF;
+	// x0 = entry reason (0 = first thread, 1 = another), x1 -> the creation info; the rest zero (no kernel values
+	// leak to EL0); SPSR = EL0t with interrupts enabled
+	register TUint64 rKsp asm("x19") = ksp;
+	register TUint64 rUsp asm("x20") = (TUint64)usp;
+	register TUint64 rPc asm("x21") = pc;
+	register TUint64 rWhy asm("x22") = first ? 0 : 1;
+	__asm__ __volatile__(
+		"msr daifset, #2\n\t"
+		"mov sp, x19\n\t"
+		"msr sp_el0, x20\n\t"
+		"msr elr_el1, x21\n\t"
+		"msr spsr_el1, xzr\n\t"
+		"msr tpidr_el0, xzr\n\t"
+		"mov x0, x22\n\t"
+		"mov x1, x20\n\t"
+		"mov x2, xzr\n\t mov x3, xzr\n\t mov x4, xzr\n\t mov x5, xzr\n\t mov x6, xzr\n\t mov x7, xzr\n\t"
+		"mov x8, xzr\n\t mov x9, xzr\n\t mov x10, xzr\n\t mov x11, xzr\n\t mov x12, xzr\n\t mov x13, xzr\n\t"
+		"mov x14, xzr\n\t mov x15, xzr\n\t mov x16, xzr\n\t mov x17, xzr\n\t mov x18, xzr\n\t mov x19, xzr\n\t"
+		"mov x20, xzr\n\t mov x21, xzr\n\t mov x22, xzr\n\t mov x23, xzr\n\t mov x24, xzr\n\t mov x25, xzr\n\t"
+		"mov x26, xzr\n\t mov x27, xzr\n\t mov x28, xzr\n\t mov x29, xzr\n\t mov x30, xzr\n\t"
+		"eret"
+		: : "r"(rKsp), "r"(rUsp), "r"(rPc), "r"(rWhy) : "memory");
+	__builtin_unreachable();
+	}
+
+/******************************************************************************
+ * Address-space switch (TTBR0 + ASID). T0SZ = 25 (39-bit, bootstrap): the TTBR0 walk starts at level 1 with 512
+ * entries of 1 GB. The user window is [4 GB, 8 GB) (decision D4: the low 4 GB stays unmapped), so a process's
+ * level-1 table has entries 4-7 pointing at the 4 pages of its 16 KB page directory (2048 PDEs of 2 MB) and every
+ * other entry invalid. One 4 KB table per ASID, in the kernel image (1 MB for 256 ASIDs).
+ * L8: the incoming thread's live IPC alias is rewritten first (xsched.cia "check for memory being aliased").
+ ******************************************************************************/
+static __attribute__((aligned(4096))) TUint64 AsidL1[KNumOsAsids][512];
+const TUint64 KImageVaOffset = 0xFFFFFF8000000000ul;	// the kernel image runs at K + PA (bootstrap linear map)
+
+extern "C" void Arm64_AliasRestore(DMemModelThread* aT);	// xa_mmu.cpp
+extern "C" void board_switch_as(NThreadBase* aNext)
+	{
+	if (aNext->iAddressSpace)	// an EPOC (DThread) thread: pure nkern threads have no address space
+		Arm64_AliasRestore((DMemModelThread*)_LOFF(aNext, DThread, iNThread));	// a live IPC alias (L8)
+	TAny* as = aNext->iAddressSpace;
+	TSubScheduler& ss = SubScheduler();
+	if (!as || as == ss.iAddressSpace)
+		return;
+	const TInt asid = ((DMemModelProcess*)as)->iOsAsid;
+	// The PD's physical pages, as PageDirectoryAllocator::Alloc lays them out (no linear->physical lookup, as the
+	// x86 DoProcessSwitch loads iPageDir into CR3): the local part (mpdalloc.cpp KLocalPdPages, the [4 GB, 6 GB) half) is the
+	// process's own contiguous iPageDir; the global part (6-8 GB: the ROM, global chunks) is the KERNEL process's
+	// PD pages, shared by every process (MemoryAddContiguous of iKernelPageDirectory+KLocalPdSize). Slice 4's
+	// "wrong pages" from Mmu::UncheckedLinearToPhysical: the first switches run before Mmu::Init2Common has
+	// SetFixed() the boot page tables' SPageInfos, so PageTableFromPde read an uninitialised iIndex (0) and
+	// returned page-table slot 0's mapping. Before PageDirectoryAllocator::Init2 sets the kernel process's
+	// iPageDir, stay on the bootstrap's ASID 0 table (the same directory) and fill at the next switch.
+	const TPhysAddr pdPhys = ((DMemModelProcess*)as)->iPageDir;
+	const TPhysAddr kpdPhys = K::TheKernelProcess ? ((DMemModelProcess*)K::TheKernelProcess)->iPageDir : 0;
+	if (!pdPhys || !kpdPhys)
+		return;
+	TUint64* l1 = AsidL1[asid];
+	for (TInt i = 0; i < (TInt)(KPageDirectorySize >> KPageShift); ++i)
+		l1[(KUserWindowBase >> 30) + i] = ((i < (TInt)(1u << (KPageDirectoryShift - 1 - KPageShift)) ? pdPhys : kpdPhys) + ((TUint64)i << KPageShift)) | 0x3;
+	const TUint64 ttbr = ((TUint64)l1 - KImageVaOffset) | ((TUint64)asid << 48);
+	// the bootstrap's identity blocks are global TLB entries: flush, or truncated pointers keep "working"
+	__asm__ __volatile__("dsb ishst; msr ttbr0_el1, %0; isb; tlbi vmalle1; dsb ish; isb" : : "r"(ttbr) : "memory");
+	ss.iAddressSpace = as;
+	}
+
+// ---- plan L7 (the local-media stack needs them)
+// Kern::HalFunction: the kernel-side HAL call (kernel/win32/cexec.cpp's shape; the ARM/x86 ports do the same in
+// assembler): straight into the exec handler.
+EXPORT_C TInt Kern::HalFunction(TInt aGroup, TInt aFunction, TAny* a1, TAny* a2)
+	{
+	return ExecHandler::HalFunction(aGroup, aFunction, a1, a2);
+	}
+EXPORT_C TInt Kern::HalFunction(TInt aGroup, TInt aFunction, TAny* a1, TAny* a2, TInt aDeviceNumber)
+	{
+	return ExecHandler::HalFunction(aGroup | (aDeviceNumber << 16), aFunction, a1, a2);
+	}
+// DMA cache maintenance (kernel/arm/cache.cpp's API). QEMU virt's devices are cache-coherent and the only DMA user
+// so far (locmedia's DDmaHelper) has no DMA-capable media yet: a full barrier. A64_TODO: DC CVAC / IVAC by line on
+// non-coherent hardware.
+EXPORT_C void Cache::SyncMemoryBeforeDmaWrite(TLinAddr, TUint, TUint32) { __asm__ __volatile__("dsb sy" ::: "memory"); }
+EXPORT_C void Cache::SyncMemoryBeforeDmaRead(TLinAddr, TUint) { __asm__ __volatile__("dsb sy" ::: "memory"); }
+EXPORT_C void Cache::SyncMemoryBeforeDmaRead(TLinAddr, TUint, TUint32) { __asm__ __volatile__("dsb sy" ::: "memory"); }
+EXPORT_C void Cache::SyncMemoryAfterDmaRead(TLinAddr, TUint) { __asm__ __volatile__("dsb sy" ::: "memory"); }
+EXPORT_C void Cache::SyncMemoryAfterDmaRead(TLinAddr, TUint, TUint32) { __asm__ __volatile__("dsb sy" ::: "memory"); }
