@@ -19,6 +19,11 @@ SECTIONS {
     . = ALIGN(4096);
     .bss (NOLOAD) : { *(.bss.pt) . = ALIGN(16); __bss_zero_start = .; *(.bss*) *(COMMON) . = ALIGN(16); __bss_zero_end = .; }
     _end = .;
-    _image_size = _end - PHE_LOAD_VA;
+    /* the PORF ROM file list (kernel.sh's romfiles.o) AFTER _end: only the bootstrap's ROM builder reads it, through
+     * its linear map, so the kernel's ROM (_start.._end, one page table per 2 MB) does not map it; the ROM bank starts
+     * after it (aboot.cpp). Mapped inside the ROM, a 190 MB list took ~95 boot page tables more and overflowed the boot
+     * slab reserve of RPageArray (NewSlab -> DMutexPool::Wait on a NULL memory lock, MM::InitFixedKernelMemory). */
+    .romfiles ALIGN(4096) : { __romfiles_start = .; KEEP(*(.romfiles)) . = ALIGN(4096); __romfiles_end = .; }
+    _image_size = __romfiles_end - PHE_LOAD_VA;
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) *(.fini_array*) }
 }

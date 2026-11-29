@@ -149,7 +149,7 @@ $AS "$BOOT_S" -o "$OBJ/b/boot.o"
 ROMO=""
 if [ -f "$ROMF" ]; then
   cp "$ROMF" "$OBJ/romfiles.bin"
-  (cd "$OBJ" && ${TC}objcopy -I binary -O elf64-littleaarch64 -B aarch64 romfiles.bin romfiles.o); ROMO="$OBJ/romfiles.o"
+  (cd "$OBJ" && ${TC}objcopy -I binary -O elf64-littleaarch64 -B aarch64 --rename-section .data=.romfiles,contents,alloc,load,readonly,data romfiles.bin romfiles.o); ROMO="$OBJ/romfiles.o"
 fi
 
 echo "[link] ekern.elf + Image"

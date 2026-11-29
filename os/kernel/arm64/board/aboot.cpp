@@ -550,6 +550,7 @@ struct SRecords
 __ASSERT_COMPILE(sizeof(SSuperPageBase) <= 0x800);	// KMachineConfigLinAddr = super page + 0x800
 
 extern "C" const TUint8 _binary_romfiles_bin_start[] __attribute__((weak)), _binary_romfiles_bin_end[] __attribute__((weak));
+extern "C" const char __romfiles_end[];		// link.ld: the end of the PORF list, after the image's _end
 #include "p64rom.inc"		// kernel-lp64: the LP64 ROM builder
 
 extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
@@ -579,7 +580,9 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 	const u64 romSize = ((u64)(_end - _start) + KChunkMask) & ~(u64)KChunkMask;
 	Trace("ROM (kernel image) phys", romPhys); Trace("ROM size", romSize);
 
-	const u64 urPhys = (romPhys + romSize + KChunkMask) & ~(u64)KChunkMask;	// the ROM bank (user view)
+	// the ROM bank (user view): after the image and the PORF list behind it (link.ld .romfiles, not in the ROM)
+	const u64 imgEnd = romPhys + ((u64)(__romfiles_end - _start) > romSize ? (u64)(__romfiles_end - _start) : romSize);
+	const u64 urPhys = (imgEnd + KChunkMask) & ~(u64)KChunkMask;
 	{
 	const u64 byPa = (KBankCap > urPhys + KBootReserveBytes) ? ((KBankCap - urPhys - KBootReserveBytes) & ~(u64)KChunkMask) : 0;
 	const u64 byPt = ((u64)(KChunkSize >> KPageShift) - KBootReservePtSlots) * KChunkSize;
