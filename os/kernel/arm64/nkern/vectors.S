@@ -135,7 +135,7 @@ sync_el1h:
  * top of the thread's supervisor stack (SP_EL1 is the stack top whenever a thread runs at EL0: EpocThreadFunction
  * ERETs with an empty stack and every EL0 entry is balanced). SP_EL0/TPIDR_EL0 are per thread: a reschedule inside
  * the handler resumes another thread on ITS stack, so they live in the frame. el0_sync(frame) handles svc (the exec
- * call, lp64-port.md "SVC ABI") and the FP-access trap; irq_dispatch as from EL1.
+ * call, the SVC ABI) and the FP-access trap; irq_dispatch as from EL1.
  * Provenance: basis: Arm ARM the LP64 layout.10 (exception entry from a lower EL, SP_EL0, ESR EC 0x15 = SVC64). derived: Phorepoc's. */
     .macro  SAVE_EL0
     sub     sp, sp, #288

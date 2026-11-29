@@ -80,7 +80,7 @@ void NKern::NotifyCrash(const TAny*, TInt)
 	for (;;) __asm__ __volatile__("wfe");
 	}
 
-// The board brings the APs up (PSCI CPU_ON, L4); TODO: hand aInfo to a parked AP.
+// The board brings the APs up (PSCI CPU_ON); TODO: hand aInfo to a parked AP.
 __attribute__((weak)) TInt NKern::BootAP(volatile SAPBootInfo*)
 	{
 	return KErrNotSupported;

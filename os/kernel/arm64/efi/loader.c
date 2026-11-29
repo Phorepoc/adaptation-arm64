@@ -1,8 +1,8 @@
 /* Copyright The Phorepoc Authors
  * SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-or-later */
-/* BOOTAA64.EFI -- the Phorepoc LP64 UEFI loader, (lp64-port.md section 5; rp5-kernel-plan 3.1 minus the
- * "<4 GB" ROM constraint). Prints the banner, the memory map, the GOP mode and the DTB, reads \ROM.IMG from the ESP
- * into memory anywhere (64-bit), and checks it is an E32Image/ROM blob. No kernel handoff yet (that is L2).
+/* BOOTAA64.EFI -- the Phorepoc LP64 UEFI loader (the ROM may lie above 4 GB).
+ * Prints the banner, the memory map, the GOP mode and the DTB, reads \ROM.IMG from the ESP
+ * into memory anywhere (64-bit), and checks it is an E32Image/ROM blob. No kernel handoff yet.
  *
  * Provenance:
  *   basis:   spec: UEFI Specification 2.10 (system table, boot services, GOP 12.9, simple file system 13.4/13.5,
@@ -105,6 +105,6 @@ EFI_STATUS efi_main(EFI_HANDLE image, SYSTEM_TABLE *st) {
     u32 *w = rom;
     puts16("ROM.IMG "); dec(rsz); puts16(" bytes at "); hex((u64)(UINTN)rom);
     if (rsz > 124 && w[4] == 0x34364850) { puts16(", P64Image cpu "); hex(((u16 *)rom)[61]); puts16((w[11] & 0x8000) ? " LP64" : " not-LP64"); }
-    puts16("\nPHOREPOC LOADER DONE (L2 = the bootstrap handoff, next)\n");
+    puts16("\nPHOREPOC LOADER DONE\n");
     return 0;
 }

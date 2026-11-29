@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-or-later
 // xa_exec.cpp -- Phorepoc AArch64 (LP64), slice 3: the user-mode side of the kernel.
 //   - the executive tables (the generated exec_kernel.h through execs.h, LP64 form: TUintPtr words);
-//   - el0_sync: the svc exec dispatcher (lp64-port.md "SVC ABI": svc #0, call number in w8, bit 31 = slow exec,
+//   - el0_sync: the svc exec dispatcher (the SVC ABI: svc #0, call number in w8, bit 31 = slow exec,
 //     arguments x0-x3, EF_A extra arguments = a block the third argument points at, result in x0) and the
 //     EL0 FP-access trap;
 //   - Arm64_EnterUser: a user thread's first entry to EL0 (kernel/x86/ckernel.cia EpocThreadFunction shape);
@@ -36,7 +36,7 @@ void PreprocessHandler();
 
 void InvalidFastExec() { InvalidExecHandler(); }
 // The exec table's PreprocessHandler slot: never called through the table; el0_sync does EF_P itself
-// (Arm64Preprocess, L7).
+// (Arm64Preprocess).
 void PreprocessHandler() { NKFault("TODO PreprocessHandler", 0); }
 
 // kernel/win32/cexec.cpp + kernel/x86/cexec.cia arch handlers
@@ -371,8 +371,8 @@ extern "C" void el0_user_callbacks()
 // the code segment holding aAddr, named: "libc.dll+48be0" -- an address alone only maps within the very build
 // that printed it (the kernel's size moves every ROM image). The kernel's own lookup (Kern::CodeSegFromAddress under
 // the code-seg mutex; callers run in thread context without the system lock). A first cut walked aboot's ROM
-// directory tree and faulted / hung on it (boots 3177, 3178, 3182); called from the exit dump too, the mutex wait
-// hung the panic path (boots 3184-3186): the exception dump only.
+// directory tree and faulted / hung on it; called from the exit dump too, the mutex wait
+// hung the panic path: the exception dump only.
 static void PrintRomAddr(const char* aWhat, TLinAddr aAddr)
 	{
 	if (NKern::HeldFastMutex() || NKern::KernelLocked())
@@ -398,10 +398,10 @@ extern "C" void Lp64DumpUserCaller()
 	if (!f) { Kern::Printf("  [exit] no EL0 frame"); return; }
 	if (LastEl0ThreadC[c] != NKern::CurrentThread())
 		{	// another thread's frame: its stack is in ANOTHER process's address space (or gone) -- reading it through
-			// kumemget took a kernel data abort (L9 FAR 0x1_0040_db94 after a WSERV panic). Print nothing.
+			// kumemget took a kernel data abort (after a WSERV panic). Print nothing.
 		Kern::Printf("  [exit] (no EL0 frame of this thread)");
 		// (2026-11-27) the last EL0 entry is most often the KILLER (RThread::Panic/Kill on this thread: efile.exe::Main
-		// USER 0 on the the phone board, boots 3252-3253): its name + PC/LR -- the frame is on its kernel stack (the kernel's
+		// USER 0 on a phone board): its name + PC/LR -- the frame is on its kernel stack (the kernel's
 		// address space), only its user stack is out of reach
 		Kern::Printf("  [exit] last EL0 entry on this CPU: PC %08x%08x LR %08x%08x", (TUint)(LastEl0PcC[c] >> 32), (TUint)LastEl0PcC[c],
 			(TUint)(LastEl0LrC[c] >> 32), (TUint)LastEl0LrC[c]);
@@ -482,7 +482,7 @@ extern "C" void el0_sync(SA64UserFrame* aF)
 		a[2] = (TUintPtr)extraArgs;
 		}
 	// (2026-11-27) every PANIC through Exec::ThreadKill (User::Panic = the current-thread handle, RThread::Panic = another
-	// thread's): who, on which handle, from where. efile.exe::Main died USER 0 with no EL0 frame of its own (boots 3252-3255)
+	// thread's): who, on which handle, from where. efile.exe::Main died USER 0 with no EL0 frame of its own
 	if (f == (TA64Exec)&ExecHandler::ThreadKill && (TInt)a[1] == EExitPanic)
 		{
 		TBuf8<KMaxFullName> n; TheCurrentThread->FullName(n);
@@ -587,7 +587,7 @@ extern "C" void board_switch_as(NThreadBase* aNext)
 	ss.iAddressSpace = as;
 	}
 
-// ---- plan L7 (the local-media stack needs them)
+// ---- the local-media stack needs them
 // Kern::HalFunction: the kernel-side HAL call (kernel/win32/cexec.cpp's shape; the ARM/x86 ports do the same in
 // assembler): straight into the exec handler.
 EXPORT_C TInt Kern::HalFunction(TInt aGroup, TInt aFunction, TAny* a1, TAny* a2)

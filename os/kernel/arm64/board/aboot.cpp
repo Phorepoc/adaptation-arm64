@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-or-later
 // aboot.cpp -- Phorepoc AArch64 (LP64): the ekern board for a generic arm64 board = the bootstrap hand-off to EKA2 + the
 // minimal board services the kernel needs (console, GICv3, generic-timer tick, IRQ entry, fatal exceptions).
-// Replaces the L4 test main (nkern/board/board_smp.cpp) in the ekern image.
+// Replaces the nanokernel test main (nkern/board/board_smp.cpp) in the ekern image.
 //
-// Runs once from the L2 bootstrap (bootstrap/boot.S -> kmain_high) in the high half with the bootstrap's 1 GB
+// Runs once from the bootstrap (bootstrap/boot.S -> kmain_high) in the high half with the bootstrap's 1 GB
 // blocks (K+0 = PA 0..1 GB device, K+1 GB = PA 1..2 GB normal). It leaves the machine as EKA2's kernel entry
 // expects (the contract of kernel/x86/bootmain.asm steps 3-5, done in C++ the way our amd64 xboot.cpp does it):
 //   - the kernel address space in the ekern/mm/mmboot.h layout: the kernel page directory (PageDirectory(
@@ -124,7 +124,7 @@ static const u8* fdt_find(const u8* fdt, const char* aNode, const char* aCompat,
 		}
 	}
 
-/* ---- GICv3 + the generic timer tick (from the L4 board) ---- */
+/* ---- GICv3 + the generic timer tick ---- */
 #define R32(b, o) (*(volatile u32*)((b) + (o)))
 #define TIMER_INTID 27
 static u64 gTval;
@@ -295,7 +295,7 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 			BoardTickNote();
 			kputs("\n");
 			static TBool passed; if (t >= 3000 && idle && !passed && (passed = TRUE))
-				kputs("L5 NULL THREAD + TICK PASS: EKA2 ekern idles in the null thread, 1 ms tick running\n");
+				kputs("NULL THREAD + TICK PASS: EKA2 ekern idles in the null thread, 1 ms tick running\n");
 			}
 		BoardTickLate(t);
 		NThreadBase* cur = ss.iCurrentThread;
@@ -321,8 +321,8 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 // own line goes through Kern::Printf, and the restart stops the tick that would have flushed it.
 // NKern::NotifyCrash's flush (xa_nkern.cpp): the crash text it printed reaches the SD log
 // (2026-11-26) never leave the reset to the trial watchdog after an SD write: a reset that cuts a write leaves the card
-// busy and the boot ROM boots the eMMC (Mobian) -- three times. Wait for the card to go idle, then PSCI SYSTEM_RESET
-// ourselves (golden A replays the log).
+// busy and the boot ROM boots the eMMC instead -- three times. Wait for the card to go idle, then PSCI SYSTEM_RESET
+// ourselves (the fallback system replays the log).
 void Arm64CrashFlush()
 	{
 	gPrintLock = 0;
@@ -405,7 +405,7 @@ extern "C" void fpu_trap(void)
  * only calls these hooks -- they were the empty weak defaults, so V0-V31/FPCR/FPSR were NEVER saved: every thread
  * resumed with whatever the last thread on that CPU left there. User code uses the SIMD file for plain memory work
  * (RPointerArrayBase's constructor stores a q31 literal; va_list copies, memcpy), so this was the 64-bit
- * intermittent family (the phone board boots 3284, 3290, 3306: an RPointerArray with iAllocated set and iEntries NULL).
+ * intermittent family (seen on a phone board: an RPointerArray with iAllocated set and iEntries NULL).
  * Save the outgoing thread's file into its NThread::iCoprocessorState[66] (V0-V31, FPCR, FPSR), load the incoming
  * one's; a new thread (restore(0), its first run) loads its own zeroed area = cleared registers, FPCR default.
  * The kernel itself is -mgeneral-regs-only, so the FP instructions are enabled for this asm alone. */
@@ -503,14 +503,14 @@ const TUint32 KHeapSizeMin		= 0x00100000;
 const TUint32 KHeapSizeMax		= 0x01000000;
 const TUint32 KSvDataSize		= KPageSize;	// .data/.bss stay in the image; one page keeps the kernel's data region non-empty
 // The bootstrap allocates its own pages below PA 2 GB (its linear map reaches only that far); the kernel gets the
-// whole bank up to the RAM top (lp64-port.md, RAM above 4 GB).
+// whole bank up to the RAM top (RAM above 4 GB).
 const u64 KBankCap				= 0x80000000UL;
 
 // The ROM: a bank of its own just after the kernel image, outside the RAM bank, mapped user-global
 // read-only executable at KRomLinearBase (the user window, above 4 GB) in ASID 0's page directory (the global part
 // every process copies). It holds the ROM header, the image records and the hello EXE relocated by p64loader. The
 // kernel images themselves (primary, variant, extension) stay in the kernel window; their records point there.
-// the ROM bank's size = its physical bound, computed at boot (no fixed cap: L9 8 MB ... 64 MB, and
+// the ROM bank's size = its physical bound, computed at boot (no fixed cap: 8 MB ... 64 MB in bring-up, and
 // 's launcher set overflowed that). Two limits, whichever is lower:
 //  - the bootstrap's linear map ends at PA 2 GB (KBankCap): the ROM bank [urPhys, +size) and every bootstrap
 //    allocation after it (AllocPages: page directories, page tables, the super page) must lie below it;
@@ -585,7 +585,7 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 	const u64 byPt = ((u64)(KChunkSize >> KPageShift) - KBootReservePtSlots) * KChunkSize;
 	KUserRomSize = byPa < byPt ? byPa : byPt;
 	// and no bigger than its content needs: the packed ROM files twice over (relocated images grow by their
-	// .data copies + DLL data blocks) + the fixed L5-L8 slots. A bank at the whole bound with a small image (the L5
+	// .data copies + DLL data blocks) + the fixed slots. A bank at the whole bound with a small image (the first
 	// kernel on the 2.5 GB the phone board map: 640 MB of empty ROM) took 466 page tables, and the page-table memory
 	// object exhausted the boot slab reserve of RPageArray (DMutexPool::Wait on a NULL memory, MM::InitFixedKernelMemory).
 	{
@@ -778,7 +778,7 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 	if (r != EP64Ok) { Trace("P64Load error", (u64)(TInt64)r); Die("EXE: load failed"); }
 	r = P64Import(aImg, hlen, hi, code, RomArea + dataOff, SResolve::Euser, NULL);
 	if (r != EP64Ok) { Trace("P64Import error", (u64)(TInt64)r); Die("EXE: unresolved import"); }
-	if (hi.iImportBlocks)	// rombuild's dependency table: the ROM images this one imports from (euser only, L8)
+	if (hi.iImportBlocks)	// rombuild's dependency table: the ROM images this one imports from (euser only)
 		{
 		aDeps.iFlags = 0;
 		aDeps.iNumberOfEntries = 1;
@@ -830,7 +830,7 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 		}
 	d.iSize = (TInt)(p - (TUint8*)&d.iEntry);
 	}
-	}	// L5-L8 ROM
+	}	// the ROM
 
 	// ---- super page
 	SSuperPageBase& sp = *(SSuperPageBase*)PA2VA(superPhys);
@@ -879,7 +879,7 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 	__asm__ __volatile__("dsb ish; msr ttbr1_el1, %0; isb; tlbi vmalle1; dsb ish; isb" : : "r"(l1) : "memory");
 	BoardOnKernelTables();
 	kputs("[aboot] running on the EKA2 tables\n");
-	// L6 (the LP64 layout + the identity-map finding): drop the bootstrap identity TTBR0 now. The kernel runs with an
+	// (the LP64 layout + the identity map): drop the bootstrap identity TTBR0 now. The kernel runs with an
 	// EMPTY TTBR0 table until the scheduler loads an address space, so a pointer truncated to 32 bits faults at once
 	// instead of reaching the image through the identity blocks (low 32 bits of an image VA == its PA).
 	__asm__ __volatile__("dsb ish; msr ttbr0_el1, %0; isb; tlbi vmalle1; dsb ish; isb"

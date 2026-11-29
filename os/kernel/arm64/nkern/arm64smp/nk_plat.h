@@ -22,7 +22,7 @@ struct TSubSchedulerX
 	TUint32		iCpuId;				// MPIDR Aff0: the GICv3 SGI target (the x64 iAPICID)
 	TInt		iIrqNestCount;		// -1 outside an ISR
 	TUint32		iIrqCount;			// bumped on each IRQ entry (IPI-and-wait handshake)
-	TUint32		iIpiCount;			// reschedule SGIs taken (L4 proof)
+	TUint32		iIpiCount;			// reschedule SGIs taken
 	TUint64		iTimestampOffset;
 	TUint64		iSSXP[29];			// 4*4 + 8 + 29*8 = 256
 	};

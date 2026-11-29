@@ -381,7 +381,7 @@ void DMemModelThread::DoRemoveAlias(TLinAddr aAddr)
 	}
 void DMemModelThread::RestoreAddressSpace() {}
 
-// ---- RAM above 4 GB check (lp64-port.md, L5 "RAM above 4 GB"): called from A::Init3. Reports the free RAM the
+// ---- RAM above 4 GB check: called from A::Init3. Reports the free RAM the
 // allocator holds (in pages: Kern::FreeRamInBytes saturates at 2 GB for the TInt user ABI), then allocates 1 MB
 // blocks until one lands at a physical address above 4 GB, and frees them all again.
 void Arm64_RamAbove4GCheck()
@@ -391,7 +391,7 @@ void Arm64_RamAbove4GCheck()
 		(TInt)(TheSuperPage().iTotalRamSize >> 20));
 	if ((TUint64)TheSuperPage().iTotalRamSize <= 0x100000000ull)
 		{	// a board with all its RAM below 4 GB (the the phone board: 2 GB used) has nothing to find up there
-		Kern::Printf("L5 RAM>4G SKIP: this board has no RAM above 4 GB");
+		Kern::Printf("RAM>4G SKIP: this board has no RAM above 4 GB");
 		return;
 		}
 	const TInt KMax = 8192;
@@ -412,7 +412,7 @@ void Arm64_RamAbove4GCheck()
 	NKern::ThreadLeaveCS();
 	Kern::Printf("[ram] %d x 1 MB allocated, the last at PA %lx", n, (unsigned long)(n ? blocks[n-1] : 0));
 	if (freeBytes > 0x100000000ull && high != KPhysAddrInvalid)
-		Kern::Printf("L5 RAM>4G PASS: %d MB free, kernel allocation at PA %lx", (TInt)(freeBytes >> 20), (unsigned long)high);
+		Kern::Printf("RAM>4G PASS: %d MB free, kernel allocation at PA %lx", (TInt)(freeBytes >> 20), (unsigned long)high);
 	else
-		Kern::Printf("L5 RAM>4G FAIL");
+		Kern::Printf("RAM>4G FAIL");
 	}

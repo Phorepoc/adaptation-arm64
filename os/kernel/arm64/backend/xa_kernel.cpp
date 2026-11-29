@@ -262,7 +262,7 @@ EXPORT_C void Kern::Restart(TInt aMode)
 	for (;;) __asm__ __volatile__("wfe");
 	}
 
-// Executive tables + the svc dispatcher: xa_exec.cpp (L6 slice 3).
+// Executive tables + the svc dispatcher: xa_exec.cpp.
 
 /* C++ runtime: the kernel heap */
 TAny* operator new(TSizeT aSize) __NO_THROW		{ return Kern::Alloc(aSize); }

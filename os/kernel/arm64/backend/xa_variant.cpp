@@ -20,7 +20,7 @@ extern "C" TInt Arm64ExtensionEntry(TInt) { return KErrNone; }
 extern TDfc StartSecondaryDfc __attribute__((weak));		// weak: the kernel recipe links no exstart
 extern "C" TInt ExStartModuleEntry(TInt) __attribute__((weak));
 // A process dies (DProcess::Die, or its last thread's exit) just AFTER the EEventKillThread dispatch, in the dying
-// thread, and its object may be freed at the last close straight after (L8 finding: the L7 "%O on a dead process
+// thread, and its object may be freed at the last close straight after (found in bring-up: the "%O on a dead process
 // crashes" was this log reading a FREED DProcess, iName = a heap cell header). So the kill event takes a reference
 // and arms a one-shot 10 ms timer whose DFC prints the process state and drops the reference.
 // a few slots (two processes may die within the 10 ms), taken and emptied under the system lock.
@@ -132,7 +132,7 @@ void A::Init1()
 void A::Init2() {}
 
 #ifdef __SMP__
-void A::InitAPs() {}		// TODO: K::InitAP per DTB cpu node (the L4 board brings APs up itself today)
+void A::InitAPs() {}		// TODO: K::InitAP per DTB cpu node (the board brings the APs up itself today)
 void A::Init2AP() {}
 #endif
 

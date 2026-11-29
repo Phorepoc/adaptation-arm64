@@ -16,7 +16,7 @@
 //   the two-level PDE/PTE shape); Arm ARM the LP64 layout (VMSAv8-64, 4 KB granule: descriptor bits). derived: adapted.
 //   not-read: Linux arch/arm64 pgtable headers (GPL).
 //
-// The address map (lp64-port.md, "L5 memory map"):
+// The address map:
 //  * TTBR0 (user, per OS ASID): [4 GB, 8 GB) (the LP64 layout: the low 4 GB unmapped), the 32-bit map's shape moved up 4 GB. The flexible model's per-ASID
 //    "page directory" = the 4 level-2 tables that cover it (2048 PDEs, 16 KB); a fixed level-1 table per ASID
 //    points at them (the arch code, xmmu.cpp, keeps that one).
@@ -38,7 +38,7 @@
 #endif
 #define __K(o)	((TLinAddr)(KLp64KernelVaBase + (o)))
 
-// User (TTBR0) linear addresses -- the LP64 user address map (lp64-port.md, the LP64 layout): the low 4 GB of every
+// User (TTBR0) linear addresses -- the LP64 user address map: the low 4 GB of every
 // address space stays UNMAPPED (reserved for SoP64; it is also the trap for pointers truncated to 32 bits). The
 // 32-bit map's shape moves up by 4 GB into the user window [KUserWindowBase, +4 GB), which the per-ASID page
 // directory covers (2048 PDEs; xmmu.h PageDirectoryEntry indexes it by the window offset).
