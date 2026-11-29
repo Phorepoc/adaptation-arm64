@@ -20,7 +20,10 @@ range, devices) in the board repositories.
   kernel page tables, super page, ROM header, kernel-lp64's ROM builder, the IRQ entry, the tick), `am_media.cpp`
   (starts the local-media stack and the board's drives), `am_power.cpp` (PSCI off / restart), `variantmediadef.h`.
 - `os/kernel/arm64/bootstrap/` -- the generic bootstrap for the arm64 Linux boot protocol (`boot.S`: EL2 -> EL1, the
-  first translation tables, the MMU), the AP entry for PSCI CPU_ON (`smp_entry.S`) and the link script.
+  first translation tables, the MMU), the AP entry for PSCI CPU_ON (`smp_entry.S`) and the link script. Its hook points
+  (`boot_hooks.inc`) take a SoC's `soc_boot.inc` and a board's `board_boot.inc` from the board layer's include path:
+  `EL2_SETUP` (the EL2 state the firmware leaves UNKNOWN), `BOOT_EXTRA_MAPS` (more 1 GB blocks in the first tables)
+  and `BOOT_MARK n` (progress marks before the console). The link address is the board's `LOAD_PA`.
 - `os/kernel/arm64/efi/` -- a UEFI loader (`loader.c`) and the ELF-to-PE step for it (`elf2pe.py`).
 - `recipes/kernel.sh` -- the build.
 
@@ -37,7 +40,9 @@ object, `arm64-kernel.o`. That step needs no board. With `PHOREPOC_ARM64_BOARD=<
   maps), `BoardOnKernelTables`, `BoardEnterKernel`; optionally `ap_main` and `BOARD_ROM_LIST_MAX`.
 - `BOARD_DEFS`, `BOARD_SRCS`, `BOARD_RENFILES` (drivers with renamed entry points: its media, display, serial),
   `BOARD_OBJS`.
-- `BOOT_S`, `SMP_S`, `LINK_LD`: its own bootstrap when it needs one (default: `os/kernel/arm64/bootstrap`).
+- `LOAD_PA`: where its loader places the image (default 0x40080000); `MCPU`: its CPU (default cortex-a53).
+- `BOOT_S`, `SMP_S`, `LINK_LD`: its own bootstrap when the hook points are not enough (default:
+  `os/kernel/arm64/bootstrap`).
 
 Weak hooks the core calls when a board defines them: `Arm64StartInput`, `Arm64StartDisplay`, `BoardDiskPresent`,
 `Arm64BoardFatal`, `Arm64CrashFlush`, the media and serial factories (`InitExtension_nvmem`, `CreatePhysicalDevice_uart`
@@ -60,5 +65,4 @@ repository. It is a board and belongs in a board repository of its own, where it
 ## Status
 
 The kernel sources are the ones the private 64-bit bring-up booted. Open: TODO markers in the back end (kernel-mode
-fault recovery, the cache maintenance for DMA, warm-reset detection), the PSCI conduit is SMC only, and the SoC
-bootstrap still has its own copy of `boot.S` / `smp_entry.S` (its EL2 setup) instead of a hook into the generic one.
+fault recovery, the cache maintenance for DMA, warm-reset detection), and the PSCI conduit is SMC only.

@@ -1,12 +1,13 @@
 /* Copyright The Phorepoc Authors
  * SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-or-later */
 /* smp_entry.S -- Phorepoc AArch64 where PSCI CPU_ON starts an application processor (MMU off, at the
- * physical address, at EL2 or EL1, x0 = the context id = our CPU index). Drops EL2 -> EL1 like the bootstrap,
+ * physical address, at EL2 or EL1, x0 = the context id = the CPU index). Drops EL2 -> EL1 like the bootstrap,
  * loads the SAME translation tables (pt_l1_ttbr0/1 from bootstrap/boot.S) and MAIR/TCR values, turns the MMU on,
  * jumps high onto its own stack and calls ap_main(cpu). Also the SMP park/resume halves of the context switch.
- * Provenance: basis: Arm ARM (EL2->EL1, MAIR/TCR/SCTLR); PSCI spec DEN0022 (CPU_ON entry state); our
+ * Provenance: basis: Arm ARM (EL2->EL1, MAIR/TCR/SCTLR); PSCI spec DEN0022 (CPU_ON entry state); the
  *   bootstrap/boot.S and the x86 port (__phore_resched_park / __phore_resume).
  *   derived: new code (Phorepoc). not-read: Linux head.S / TF-A (GPL / not consulted). */
+#include "boot_hooks.inc"
     .text
     .global secondary_entry
 secondary_entry:
@@ -15,11 +16,7 @@ secondary_entry:
     lsr     x1, x1, #2
     cmp     x1, #2
     b.ne    1f
-    mov     x1, #(1 << 31)
-    msr     hcr_el2, x1
-    mov     x1, #3
-    msr     cnthctl_el2, x1
-    msr     cntvoff_el2, xzr
+    EL2_SETUP
     mov     x1, #0x3c5
     msr     spsr_el2, x1
     adr     x1, 1f
@@ -29,7 +26,7 @@ secondary_entry:
     msr     mair_el1, x1
     ldr     x1, =(25) | (1 << 8) | (1 << 10) | (3 << 12) | (25 << 16) | (1 << 24) | (1 << 26) | (3 << 28) | (2 << 30) | (2 << 32)
     msr     tcr_el1, x1
-    adrp    x1, pt_l1_ttbr0             /* PC-relative: the PHYSICAL address, we run at PA */
+    adrp    x1, pt_l1_ttbr0             /* PC-relative: the PHYSICAL address, running at PA */
     add     x1, x1, :lo12:pt_l1_ttbr0
     msr     ttbr0_el1, x1
     adrp    x1, pt_l1_ttbr1
@@ -40,9 +37,7 @@ secondary_entry:
     dsb     nsh
     mov     x1, #(3 << 20)
     msr     cpacr_el1, x1
-    mrs     x1, sctlr_el1
-    ldr     x2, =(1 << 0) | (1 << 2) | (1 << 12)
-    orr     x1, x1, x2
+    ldr     x1, =SCTLR_EL1_RES1 | (1 << 0) | (1 << 2) | (1 << 12)   /* a defined SCTLR_EL1 + M, C, I */
     msr     sctlr_el1, x1
     isb
     ldr     x1, =ap_stacks              /* high VA from here on */
