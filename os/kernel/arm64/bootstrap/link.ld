@@ -10,6 +10,11 @@ SECTIONS {
     .text : { *(.text*) }
     .rodata : { *(.rodata*) }
     .init_array : { __init_array_start = .; KEEP(*(SORT(.init_array.*))) KEEP(*(.init_array)) __init_array_end = .; }
+    /* a board's boot-config word (PHE_BOOTCFG_OFF, 0 = none): its loader script may store 8 bytes at that image offset
+     * before the jump (e.g. a RAM-size setting the loader reads from the card). Keep it a hole:
+     * the text/rodata must end before it (else the link fails moving . backwards), the data (and the ROM) after it. */
+    . = PHE_BOOTCFG_OFF ? PHE_LOAD_VA + PHE_BOOTCFG_OFF : .;
+    .bootcfg : { __bootcfg = .; . += PHE_BOOTCFG_OFF ? 8 : 0; }
     .data : { *(.data*) }
     . = ALIGN(4096);
     .bss (NOLOAD) : { *(.bss.pt) . = ALIGN(16); __bss_zero_start = .; *(.bss*) *(COMMON) . = ALIGN(16); __bss_zero_end = .; }

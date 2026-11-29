@@ -21,6 +21,8 @@
 #                       of a fork)
 #        LOAD_PA        where its loader places the image (default 0x40080000; a board LINK_LD gets it as the
 #                       symbol PHE_LOAD_PA)
+#        BOOTCFG_OFF    an image offset its loader script writes 8 bytes to before the jump (default 0 = none); the
+#                       link keeps it a hole (link.ld .bootcfg, symbol __bootcfg)
 #        MCPU           its CPU (default cortex-a53)
 #        BOARD_OBJS     prebuilt objects (C code it builds itself)
 #      -> $KOUT/ekern.elf and $KOUT/Image (objcopy -O binary)
@@ -64,7 +66,7 @@ chmod +x "$SHIM/cpp"
     -e "$KINC/kernel/exec_enum.h" -u "$KINC/kernel/exec_user.h" -k "$KINC/kernel/exec_kernel.h" )
 
 BOARD="${PHOREPOC_ARM64_BOARD:-}"
-BOARD_HEADER=""; BOARD_DEFS=""; BOARD_SRCS=""; BOARD_RENFILES=""; BOARD_OBJS=""; LOAD_PA=""
+BOARD_HEADER=""; BOARD_DEFS=""; BOARD_SRCS=""; BOARD_RENFILES=""; BOARD_OBJS=""; LOAD_PA=""; BOOTCFG_OFF=""
 BOOT_S="$A/bootstrap/boot.S"; SMP_S="$A/bootstrap/smp_entry.S"; LINK_LD="$A/bootstrap/link.ld"
 if [ -n "$BOARD" ]; then
   [ -f "$BOARD/board.env" ] || { echo "kernel.sh: no board.env in $BOARD" >&2; exit 1; }
@@ -148,7 +150,7 @@ if [ -f "$ROMF" ]; then
 fi
 
 echo "[link] ekern.elf + Image"
-${TC}ld -T "$LINK_LD" --defsym=PHE_LOAD_PA=${LOAD_PA:-0x40080000} -z max-page-size=4096 -o "$KOUT/ekern.elf" "$OBJ/b/boot.o" "$OBJ/b/smp_entry.o" "$OBJ/b/vectors.o" \
+${TC}ld -T "$LINK_LD" --defsym=PHE_LOAD_PA=${LOAD_PA:-0x40080000} --defsym=PHE_BOOTCFG_OFF=${BOOTCFG_OFF:-0} -z max-page-size=4096 -o "$KOUT/ekern.elf" "$OBJ/b/boot.o" "$OBJ/b/smp_entry.o" "$OBJ/b/vectors.o" \
    $(ls "$OBJ"/b/*.o | grep -v '/boot.o$\|/smp_entry.o$\|/vectors.o$') "$KOUT/arm64-kernel.o" $BOARD_OBJS $ROMO 2>"$KOUT/link.log" \
   || { grep -o "undefined reference to .*" "$KOUT/link.log" | sort -u | head -40; grep -v undefined "$KOUT/link.log" | head -5; exit 1; }
 if ${TC}objdump -d "$KOUT/ekern.elf" | grep -qE "\s(cas|casa|casal|casl|ldadd|ldaddal|swp|swpal|ldclr|ldset)[a-z]*\s"; then
