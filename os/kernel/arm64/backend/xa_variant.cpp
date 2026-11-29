@@ -102,7 +102,7 @@ extern "C" TInt Arm64ExStartEntry(TInt aReason)
 	if (aReason == KModuleEntryReasonExtensionInit1 && &Arm64StartMediaExtensions)
 		Arm64StartMediaExtensions();	// plan the local-media stack (board/am_media.cpp, MEDIA=1)
 	if (aReason == KModuleEntryReasonExtensionInit1 && &Arm64StartDisplay)
-		Arm64StartDisplay();			// plan ramfb + the display HAL (board/am_display.cpp)
+		Arm64StartDisplay();			// the board's display stack (weak hook)
 	if (aReason == KModuleEntryReasonExtensionInit1 && &Arm64StartPower)
 		Arm64StartPower();				// the power controller (board/am_power.cpp, PSCI off/reset)
 	return ExStartModuleEntry(aReason);

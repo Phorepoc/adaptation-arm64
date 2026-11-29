@@ -37,8 +37,11 @@ object, `arm64-kernel.o`. That step needs no board. With `PHOREPOC_ARM64_BOARD=<
 - `BOARD_HEADER`: the board header `aboot.cpp` includes (PHE_ABOOT_BOARD). It provides `kputc`,
   `BoardPrintEnter/Leave`, `Flush`, `EarlyFlush`, `BoardSafeReset`, `BoardStartTick`, `BoardTickEarly/Note/Late`,
   `BoardEarlyInit`, `BoardPlatform` (the RAM range and the interrupt controller bases), `KBoardMaps` (its device
-  maps), `BoardOnKernelTables`, `BoardEnterKernel`; optionally `ap_main` and `BOARD_ROM_LIST_MAX`.
-- `BOARD_DEFS`, `BOARD_SRCS`, `BOARD_RENFILES` (drivers with renamed entry points: its media, display, serial),
+  maps), `BoardOnKernelTables`, `BoardEnterKernel`; optionally `ap_main`, `BOARD_ROM_LIST_MAX` and
+  `BOARD_PSCI_CONDUIT` (`EPsciSmc` / `EPsciHvc`, `board/psci.h`: used when the loader passes no device tree with a
+  `/psci` method; the architecture layer names no conduit of its own).
+- `BOARD_DEFS`, `BOARD_SRCS` (its `.c` files built with `BOARD_CFLAGS` only), `BOARD_RENFILES` (drivers with their own
+  flags or renamed entry points: its media, display, serial),
   `BOARD_OBJS`.
 - `LOAD_PA`: where its loader places the image (default 0x40080000); `MCPU`: its CPU (default cortex-a53).
 - `BOOT_S`, `SMP_S`, `LINK_LD`: its own bootstrap when the hook points are not enough (default:
@@ -65,4 +68,4 @@ repository. It is a board and belongs in a board repository of its own, where it
 ## Status
 
 The kernel sources are the ones the private 64-bit bring-up booted. Open: TODO markers in the back end (kernel-mode
-fault recovery, the cache maintenance for DMA, warm-reset detection), and the PSCI conduit is SMC only.
+fault recovery, the cache maintenance for DMA, warm-reset detection).

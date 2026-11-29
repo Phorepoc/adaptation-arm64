@@ -40,6 +40,7 @@ extern "C" const TUint8 _binary_hello_exe_start[] __attribute__((weak)), _binary
 extern "C" const TUint8 _binary_second_exe_start[] __attribute__((weak)), _binary_second_exe_end[] __attribute__((weak));	// l8srv.exe
 extern "C" const TUint8 _binary_euser_dll_start[] __attribute__((weak)), _binary_euser_dll_end[] __attribute__((weak));	// euser.dll (the kernel recipe)	// the hello P64Image (objcopy -I binary; the kernel recipe only)
 #include "p64loader.h"		// kernel-lp64 os/kernel/lp64
+#include "psci.h"			// the PSCI conduit (gPsciConduit: the board's, below; the device tree's in kmain_high)
 extern "C" char _start[], _end[], vectors_el1[];
 
 /* ---- the board: PHE_ABOOT_BOARD names its header (-I its folder; the board layer provides it). It
@@ -63,6 +64,11 @@ static const u8* fdt_find(const u8* fdt, const char* aNode, const char* aCompat,
 #include PHE_STR(PHE_ABOOT_BOARD)
 #else
 #error "PHE_ABOOT_BOARD: the board layer names its board header (see the README)"
+#endif
+#ifdef BOARD_PSCI_CONDUIT
+extern "C" { volatile TUint32 gPsciConduit = BOARD_PSCI_CONDUIT; }	// from the first instruction (an early reset)
+#else
+extern "C" { volatile TUint32 gPsciConduit; }
 #endif
 static void EarlyFlushLine();
 extern "C" void kputs(const char* s)
@@ -555,6 +561,17 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 
 	u64 ramBase, ramTop;
 	BoardPlatform(dtb_pa, ramBase, ramTop);
+	// the PSCI conduit: the device tree's /psci "method" when the loader passed a tree in RAM (x0: 8-byte aligned,
+	// inside the board's RAM -- a loader without one leaves anything in x0), else the board header's
+	// BOARD_PSCI_CONDUIT (above), else none (psci.h)
+	if (dtb_pa && !(dtb_pa & 7) && dtb_pa >= ramBase && dtb_pa + 64 <= ramTop && dtb_pa < 0x80000000UL)
+		{
+		u32 len = 0;
+		const char* m = (const char*)fdt_find((const u8*)PA2VA(dtb_pa), "psci", "arm,psci", "method", &len);
+		if (m && len >= 4)
+			gPsciConduit = streq(m, "hvc") ? EPsciHvc : streq(m, "smc") ? EPsciSmc : gPsciConduit;
+		}
+	Trace("PSCI conduit (0 none, 1 smc, 2 hvc)", gPsciConduit);
 
 	// ---- the image = the ROM (code + .data/.bss in place)
 	const TLinAddr romLin = (TLinAddr)_start;

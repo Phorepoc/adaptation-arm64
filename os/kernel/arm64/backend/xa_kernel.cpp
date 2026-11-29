@@ -249,7 +249,7 @@ void K::DoNanoWait(TUint32 aInterval)
 TInt K::FloatingPointTypes(TUint32& aTypes) { aTypes = 0; return KErrNotSupported; }
 TInt K::FloatingPointSystemId(TUint32& aSysId) { aSysId = 0; return KErrNotSupported; }
 
-// TODO: PSCI SYSTEM_RESET / SYSTEM_OFF through the conduit the DTB names.
+// PSCI SYSTEM_RESET / SYSTEM_OFF: board/am_power.cpp, through board/psci.h's conduit.
 extern "C" void Arm64BoardFatal(const char* aCat, TInt aCatLen, TInt aFault) __attribute__((weak));
 EXPORT_C void Kern::Restart(TInt aMode)
 	{

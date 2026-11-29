@@ -14,7 +14,8 @@
 #        BOARD_HEADER   the aboot board header (console, interrupt controller and RAM bases, the board's maps,
 #                       the tick, the safe reset); the generic core includes it (PHE_ABOOT_BOARD)
 #        BOARD_DEFS     its compiler flags (-D..., -I... for its headers)
-#        BOARD_SRCS     its kernel sources (drivers, SoC hooks), compiled like the core
+#        BOARD_SRCS     its kernel sources (drivers, SoC hooks), compiled like the core; its C sources (.c) with
+#                       BOARD_CFLAGS only (freestanding C: no kernel defines)
 #        BOARD_RENFILES "path:flags|path:flags": drivers built with renamed entry points (its media, display)
 #        BOOT_S SMP_S LINK_LD  its bootstrap, AP entry and link script (default: os/kernel/arm64/bootstrap, whose
 #                       hook points -- bootstrap/boot_hooks.inc -- take a SoC soc_boot.inc / a board_boot.inc instead
@@ -22,7 +23,8 @@
 #        LOAD_PA        where its loader places the image (default 0x40080000; a board LINK_LD gets it as the
 #                       symbol PHE_LOAD_PA)
 #        BOOTCFG_OFF    an image offset its loader script writes 8 bytes to before the jump (default 0 = none); the
-#                       link keeps it a hole (link.ld .bootcfg, symbol __bootcfg)
+#                       link keeps it a hole (link.ld .bootcfg, symbol __bootcfg) and the board code sees
+#                       PHE_BOOTCFG_OFF
 #        MCPU           its CPU (default cortex-a53)
 #        BOARD_OBJS     prebuilt objects (C code it builds itself)
 #      -> $KOUT/ekern.elf and $KOUT/Image (objcopy -O binary)
@@ -66,7 +68,7 @@ chmod +x "$SHIM/cpp"
     -e "$KINC/kernel/exec_enum.h" -u "$KINC/kernel/exec_user.h" -k "$KINC/kernel/exec_kernel.h" )
 
 BOARD="${PHOREPOC_ARM64_BOARD:-}"
-BOARD_HEADER=""; BOARD_DEFS=""; BOARD_SRCS=""; BOARD_RENFILES=""; BOARD_OBJS=""; LOAD_PA=""; BOOTCFG_OFF=""
+BOARD_HEADER=""; BOARD_DEFS=""; BOARD_CFLAGS=""; BOARD_SRCS=""; BOARD_RENFILES=""; BOARD_OBJS=""; LOAD_PA=""; BOOTCFG_OFF=""
 BOOT_S="$A/bootstrap/boot.S"; SMP_S="$A/bootstrap/smp_entry.S"; LINK_LD="$A/bootstrap/link.ld"
 if [ -n "$BOARD" ]; then
   [ -f "$BOARD/board.env" ] || { echo "kernel.sh: no board.env in $BOARD" >&2; exit 1; }
@@ -79,6 +81,7 @@ CXX="${TC}g++ -mcpu=${MCPU:-cortex-a53} -mno-outline-atomics -ffreestanding -fno
 DEFS="-D__CPU_ARM64 -D__GCC32__ -D__EPOC32__ -D__SYMBIAN32__ -D__KERNEL_MODE__ -D__IN_KERNEL__ -D_UNICODE \
       -D__SMP__ -DMONITOR_THREAD_CPU_TIME -D__MEMMODEL_FLEXIBLE__ -DMM_FLEXIBLE"
 [ -z "$BOARD_HEADER" ] || DEFS="$DEFS -DPHE_ABOOT_BOARD=$(basename "$BOARD_HEADER") -I$(dirname "$BOARD_HEADER") $BOARD_DEFS"
+case "${BOOTCFG_OFF:-0}" in 0|0x0) ;; *) DEFS="$DEFS -DPHE_BOOTCFG_OFF=$BOOTCFG_OFF" ;; esac	# the board code reads the word at __bootcfg
 MM="-I $A/mm -I $EKA/include/memmodel/epoc/flexible -I $EKA/memmodel/epoc/flexible -I $EKA/memmodel/epoc/flexible/mmu \
     -I $EKA/include/memmodel/epoc/mmubase -I $EKA/memmodel/epoc/mmubase"
 INCS="-I $A/nkern/arm64smp -I $EKA/include/nkernsmp -I $EKA/include -I $EKA/include/kernel -I $A/kernel \
@@ -127,7 +130,7 @@ cc "$OBJ/b" "-I $MED" "$A/board/aboot.cpp"
 for s in $BOARD_SRCS; do
   case "$s" in
     *.c) o="$OBJ/b/$(basename "$s" .c).o"; ${TC}gcc -mcpu=${MCPU:-cortex-a53} -mno-outline-atomics -O2 -ffreestanding -fno-builtin \
-           -mgeneral-regs-only $BOARD_DEFS -c "$s" -o "$o" 2>"$o.log" || { echo "FAIL $s"; fails=$((fails+1)); } ;;
+           -mgeneral-regs-only $BOARD_CFLAGS -c "$s" -o "$o" 2>"$o.log" || { echo "FAIL $s"; fails=$((fails+1)); } ;;
     *) cc "$OBJ/b" "$MED" "$s" ;;
   esac
 done

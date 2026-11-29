@@ -2,24 +2,24 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-or-later
 // am_power.cpp -- the AArch64 LP64 kernel's power controller. Without one,
 // DPowerManager::PowerDown dereferenced a NULL iPowerController (SSM's shutdown list -> cmdpoweroff -> Power::PowerDown).
-// Off = PSCI SYSTEM_OFF, restart = PSCI SYSTEM_RESET, through the SMC conduit (the PSCI "method" of the boards so far;
-// a board that uses HVC needs a hook: open work).
+// Off = PSCI SYSTEM_OFF, restart = PSCI SYSTEM_RESET, through the platform's conduit (psci.h: the device tree's or
+// the board's).
 // Standby returns at once (no wakeup source to sleep on), as the x86 board's DX64PowerController does.
 // Provenance: basis: the x86 board's xk_power.cpp (Phorepoc's: the DPowerController / DPowerHandler shape), PSCI DEN0022
 //   (SYSTEM_OFF 0x84000008, SYSTEM_RESET 0x84000009). derived: Phorepoc's. not-read: Linux psci.c (GPL).
 #include <kernel/kern_priv.h>
 #include <kernel/kpower.h>
 
+#include "psci.h"
 static void __attribute__((noreturn)) Psci(TUint64 aFn)
 	{
 	NKern::DisableAllInterrupts();
-	register TUint64 x0 __asm__("x0") = aFn;
-	__asm__ __volatile__("smc #0" : "+r"(x0) : : "memory");
-	for (;;) __asm__ __volatile__("wfi");		// PSCI did not take it
+	PsciCall(aFn);
+	for (;;) __asm__ __volatile__("wfi");		// PSCI did not take it (or no conduit: psci.h)
 	}
 
 extern "C" void Arm64BoardFatal(const char* aCat, TInt aCatLen, TInt aFault);
-class DA64PowerController : public DPowerController
+class DArm64PowerController : public DPowerController
 	{
 public:
 	void CpuIdle() {}
@@ -32,36 +32,36 @@ public:
 			return;
 		const TBool off = (iTargetState == EPwOff);
 		Kern::Printf("[power] %s (PSCI)", off ? "switch off" : "restart");
-		// the SD log first: a restart (a critical thread's death) cut the log at the last tick flush (boots
-		// 3182-3189 ended 1 s before the c32exe panic's restart)
+		// the board's log first: without it a restart (a critical thread's death) cuts the log at the last tick flush
 		_LIT8(KRestart, "restart");
 		if (!off)
 			Arm64BoardFatal((const char*)KRestart().Ptr(), KRestart().Length(), 0);
 #ifdef PHE_BOARD_OFF_RESETS
-		// a board whose trial boots must return to the golden slot (PHE_BOARD_OFF_RESETS): a switch-off resets too (SD log flushed, card idle, PSCI
-		// SYSTEM_RESET -> back to golden A): PSCI SYSTEM_OFF would leave the phone off until someone presses power
-		_LIT8(KOff, "switch off (trial: reset to golden)");
+		// a board whose trial boots must return to its loader's default image (PHE_BOARD_OFF_RESETS): a switch-off
+		// resets too (log flushed, PSCI SYSTEM_RESET); PSCI SYSTEM_OFF would leave the device off until someone
+		// presses power
+		_LIT8(KOff, "switch off (trial boot: reset)");
 		Arm64BoardFatal((const char*)KOff().Ptr(), KOff().Length(), 0);
 #endif
-		Psci(off ? 0x84000008u : 0x84000009u);
+		Psci(off ? KPsciSystemOff : KPsciSystemReset);
 		}
 	};
 
-_LIT(KA64PowerHandlerName, "A64Board");
-class DA64PowerHandler : public DPowerHandler
+_LIT(KArm64PowerHandlerName, "Arm64Board");
+class DArm64PowerHandler : public DPowerHandler
 	{
 public:
-	DA64PowerHandler() : DPowerHandler(KA64PowerHandlerName) {}
+	DArm64PowerHandler() : DPowerHandler(KArm64PowerHandlerName) {}
 	void PowerDown(TPowerState) { PowerDownDone(); }
 	void PowerUp() { PowerUpDone(); }
 	};
 
 void Arm64StartPower()
 	{
-	DA64PowerController* c = new DA64PowerController;
-	DA64PowerHandler* h = new DA64PowerHandler;
+	DArm64PowerController* c = new DArm64PowerController;
+	DArm64PowerHandler* h = new DArm64PowerHandler;
 	if (!c || !h)
-		Kern::Fault("A64Power", KErrNoMemory);
+		Kern::Fault("Arm64Power", KErrNoMemory);
 	c->Register();
 	h->Add();
 	Kern::Printf("[power] power controller registered (PSCI SYSTEM_OFF / SYSTEM_RESET)");
