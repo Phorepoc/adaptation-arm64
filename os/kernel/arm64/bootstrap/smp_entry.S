@@ -22,7 +22,7 @@ secondary_entry:
     adr     x1, 1f
     msr     elr_el2, x1
     eret
-1:  ldr     x1, =0x000000000000FF00
+1:  ldr     x1, =0x000000000044FF00     /* MAIR: the same as boot.S (attr0 Device-nGnRnE, attr1 Normal WB, attr2 Normal NC) */
     msr     mair_el1, x1
     ldr     x1, =(25) | (1 << 8) | (1 << 10) | (3 << 12) | (25 << 16) | (1 << 24) | (1 << 26) | (3 << 28) | (2 << 30) | (2 << 32)
     msr     tcr_el1, x1
