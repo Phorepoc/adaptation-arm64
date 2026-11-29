@@ -1,0 +1,88 @@
+// Portions Copyright (c) Nokia Corporation and/or its subsidiary(-ies)
+// Copyright The Phorepoc Authors
+// SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-or-later
+
+// am_media.cpp -- plan L7: brings up the REAL local-media stack as built-in kernel extensions (the AArch64 sibling of
+// the x86 port's xk_media.cpp, X4.17). In a real ROM these are separate modules: ELOCD.LDD (drivers/locmedia, an
+// extension that is also an LDD) and MEDINT.PDD (drivers/medint/iram.cpp, the internal RAM drive, an extension that
+// is also a PDD). Here they are linked into the kernel, unmodified, their entry symbols renamed at compile time
+// (ekern_census_lp64.sh MEDIA=1), and the board's extension entry calls them in ROM order:
+//   1. locmedia InitExtension  -- Kern::AddHalEntry(EHalGroupMedia) (UserHal::DriveInfo; ESTART needs it)
+//   2. install the 'LocDrv' LDD factory (F32's User::LoadLogicalDevice("ELOCD") then finds it installed)
+//   3. install the 'Media.IRam' PDD factory
+//   4. medint InitExtension    -- LocDrv::RegisterMediaDevice(EFixedMedia0, local drive 0)
+//   5. if QEMU has a virtio-blk disk: the NVMem PDD + its InitExtension (EFixedMedia1, local drive 1)
+// Without MEDIA=1 the entries are absent (weak) and nothing happens.
+// Provenance: basis: tools/phorepoc-x86/ekern/xk_media.cpp (ours). derived: adapted (our own). not-read: n/a.
+#include <kernel/kern_priv.h>
+
+TInt InitExtension_locmedia() __attribute__((weak));
+DLogicalDevice* CreateLogicalDevice_locmedia() __attribute__((weak));
+TInt InitExtension_medint() __attribute__((weak));
+DPhysicalDevice* CreatePhysicalDevice_medint() __attribute__((weak));
+TInt InitExtension_nvmem() __attribute__((weak));
+DPhysicalDevice* CreatePhysicalDevice_nvmem() __attribute__((weak));
+TBool VirtBlkPresent() __attribute__((weak));
+TInt InitExtension_nvmemE() __attribute__((weak));				// the phone's E: (am_sdblk.cpp -DA64SDBLK_E)
+DPhysicalDevice* CreatePhysicalDevice_nvmemE() __attribute__((weak));
+DLogicalDevice* CreateLogicalDevice_ecomm() __attribute__((weak));
+DPhysicalDevice* CreatePhysicalDevice_uart() __attribute__((weak));
+void Arm64StartInput() __attribute__((weak));
+TInt InitExtension_surfmgr() __attribute__((weak));				// NGA: the 2010 surface manager (surfacemgrcommon)
+DLogicalDevice* CreateLogicalDevice_surfmgr() __attribute__((weak));
+
+void Arm64StartMediaExtensions()
+	{
+	if (!&InitExtension_locmedia || !&InitExtension_medint)
+		return;
+	TInt r = InitExtension_locmedia();
+	Kern::Printf("[media] locmedia (ELOCD) InitExtension -> %d", r);
+	DLogicalDevice* ld = CreateLogicalDevice_locmedia();
+	r = ld ? Kern::InstallLogicalDevice(ld) : KErrNoMemory;
+	Kern::Printf("[media] InstallLogicalDevice(LocDrv) -> %d", r);
+	DPhysicalDevice* pd = CreatePhysicalDevice_medint();
+	r = pd ? Kern::InstallPhysicalDevice(pd) : KErrNoMemory;
+	Kern::Printf("[media] InstallPhysicalDevice(Media.IRam) -> %d", r);
+	r = InitExtension_medint();
+	Kern::Printf("[media] medint InitExtension (IRAM = local drive 0) -> %d", r);
+	// plan L8: the serial console's pair -- ECOMM.LDD ('Comm', the real d_comm.cpp) + the PL011 PDD (am_comm.cpp)
+	if (&CreateLogicalDevice_ecomm && &CreatePhysicalDevice_uart)
+		{
+		DLogicalDevice* cl = CreateLogicalDevice_ecomm();
+		r = cl ? Kern::InstallLogicalDevice(cl) : KErrNoMemory;
+		Kern::Printf("[media] InstallLogicalDevice(Comm = ECOMM) -> %d", r);
+		DPhysicalDevice* cp = CreatePhysicalDevice_uart();
+		r = cp ? Kern::InstallPhysicalDevice(cp) : KErrNoMemory;
+		Kern::Printf("[media] InstallPhysicalDevice(Comm.SYBORG_SERIAL over the PL011) -> %d", r);
+		}
+	// NGA step 1: the REAL 2010 surface manager driver (surfacemanagerdriver.cpp, DECLARE_STANDARD_EXTENSION +
+	// DECLARE_EXTENSION_LDD, entry points renamed), as x86's xk_sgresource.cpp starts it: the extension, then its LDD
+	if (&InitExtension_surfmgr && &CreateLogicalDevice_surfmgr)
+		{
+		r = InitExtension_surfmgr();
+		Kern::Printf("[sm] surface manager extension -> %d", r);
+		// (round 43) its LDD is NOT installed here: RSurfaceManager::Open does User::LoadLogicalDevice("surfacemanagerdriver"),
+		// which needs a Sys\Bin\surfacemanagerdriver.ldd for F32's loader -- the built-in device record (aboot.cpp kind 3,
+		// id 9, x86's device 9); a direct install left the file lookup at KErrNotFound and Open failing
+		}
+	if (&Arm64StartInput)
+		Arm64StartInput();		// plan L10: virtio-input keyboard + tablet (am_input.cpp)
+	// 5. the virtio-blk disk (Syborg's NVMemory driver, board/am_virtblk.cpp) = local drive 1, if QEMU has one
+	if (&InitExtension_nvmem && VirtBlkPresent())
+		{
+		pd = CreatePhysicalDevice_nvmem();
+		r = pd ? Kern::InstallPhysicalDevice(pd) : KErrNoMemory;
+		Kern::Printf("[media] InstallPhysicalDevice(Media.NVMem) -> %d", r);
+		r = InitExtension_nvmem();
+		Kern::Printf("[media] NVMem (virtio-blk) InitExtension (local drive 1) -> %d", r);
+		}
+	// 6. the phone's E: = SD P4 (the same driver, a second copy) = local drive 2, as the 32-bit a64_glue.cpp
+	if (&InitExtension_nvmemE)
+		{
+		pd = CreatePhysicalDevice_nvmemE();
+		r = pd ? Kern::InstallPhysicalDevice(pd) : KErrNoMemory;
+		Kern::Printf("[media] InstallPhysicalDevice(Media.MEDNVMEMORY.E on SD P4) -> %d", r);
+		r = InitExtension_nvmemE();
+		Kern::Printf("[media] NVMem E: InitExtension (SD P4 = local drive 2) -> %d", r);
+		}
+	}
