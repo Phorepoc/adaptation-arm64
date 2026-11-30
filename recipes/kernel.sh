@@ -135,9 +135,11 @@ for s in $BOARD_SRCS; do
   esac
 done
 if [ -n "$BOARD_RENFILES" ]; then
+  # a driver's own flags come FIRST: its -I directories win over the kernel's (a board's copy of <drivers/display.h>
+  # -- 4 composition buffers, a TLinAddr buffer address -- over the 2010 one, as the 32-bit link_ekern.sh orders them)
   echo "$BOARD_RENFILES" | tr '|' '\n' | while IFS= read -r m; do
     [ -n "$m" ] || continue; p=${m%%:*}; r=${m#*:}
-    $CXX $DEFS $INCS $MED $PRE $r -c "$p" -o "$OBJ/b/ren_$(basename "$p" .cpp)$(echo "$r" | cksum | cut -c1-6).o" 2>"$OBJ/b/ren_$(basename "$p").log" \
+    $CXX $DEFS $r $INCS $MED $PRE -c "$p" -o "$OBJ/b/ren_$(basename "$p" .cpp)$(echo "$r" | cksum | cut -c1-6).o" 2>"$OBJ/b/ren_$(basename "$p").log" \
       || { echo "FAIL $p"; exit 1; }
   done || fails=$((fails+1))
 fi

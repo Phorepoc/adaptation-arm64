@@ -29,6 +29,8 @@ DPhysicalDevice* CreatePhysicalDevice_uart() __attribute__((weak));
 void Arm64StartInput() __attribute__((weak));
 TInt InitExtension_surfmgr() __attribute__((weak));				// NGA: the 2010 surface manager (surfacemgrcommon)
 DLogicalDevice* CreateLogicalDevice_surfmgr() __attribute__((weak));
+TInt InitExtension_sgext() __attribute__((weak));				// NGA: the Graphics Resource sg extension (sgextension.cpp)
+DLogicalDevice* CreateLogicalDevice_sgdev() __attribute__((weak));	// and its sgdevice LDD (sgdevice.cpp)
 // kernel-lp64's ROM builder (p64rom.inc): the factory of a kind-3 ROM entry, by the 32-bit ROM's ids (pdk
 // make_phorepoc_rom.sh --builtin-device): 9 = surfacemanagerdriver.ldd when the board links the surface manager in.
 // It runs from kmain_high, with the kernel mapped (no boot-hook section needed, unlike x64).
@@ -68,9 +70,22 @@ void Arm64StartMediaExtensions()
 		{
 		r = InitExtension_surfmgr();
 		Kern::Printf("[sm] surface manager extension -> %d", r);
-		// its LDD is NOT installed here: RSurfaceManager::Open does User::LoadLogicalDevice("surfacemanagerdriver"),
-		// which needs a Sys\Bin\surfacemanagerdriver.ldd for LP64's loader -- the built-in device record (aboot.cpp kind 3,
-		// id 9, x86's device 9); a direct install left the file lookup at KErrNotFound and Open failing
+		// its LDD, installed here as the 32-bit ekern_nga_glue.cpp does: RSurfaceManager::Open's
+		// User::LoadLogicalDevice("surfacemanagerdriver") finds no file and the loader (core ldr_builtin_devices.cpp, in
+		// the 64-bit efile.exe too) answers KErrAlreadyExists for a driver the kernel installed. (A ROM that also lists
+		// it as built-in device 9 gets KErrAlreadyExists from that record: harmless.)
+		DLogicalDevice* sl = CreateLogicalDevice_surfmgr();
+		r = sl ? Kern::InstallLogicalDevice(sl) : KErrNoMemory;
+		Kern::Printf("[sm] surface manager LDD -> %d", r);
+		}
+	// the Graphics Resource kernel side (RSgDriver::Open loads "sgdevice"): the sg extension, then the sgdevice LDD
+	if (&InitExtension_sgext && &CreateLogicalDevice_sgdev)
+		{
+		r = InitExtension_sgext();
+		Kern::Printf("[sg] sg extension -> %d", r);
+		DLogicalDevice* gl = CreateLogicalDevice_sgdev();
+		r = gl ? Kern::InstallLogicalDevice(gl) : KErrNoMemory;
+		Kern::Printf("[sg] sgdevice LDD -> %d", r);
 		}
 	if (&Arm64StartInput)
 		Arm64StartInput();		// the board's input devices (weak hook)
