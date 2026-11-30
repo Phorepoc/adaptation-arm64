@@ -512,6 +512,8 @@ extern "C" void el0_sync(SA64UserFrame* aF)
 			DThread* t = TheCurrentThread;
 			const TUint64 lo = (TUint64)t->iUserStackRunAddress, hi = lo + (TUint64)t->iUserStackSize;
 			TUint64 fp = aF->iX[29];
+			Kern::Printf("  [kill] fp %08x%08x sp %08x%08x stack %08x%08x+%x", (TUint)(fp >> 32), (TUint)fp,
+				(TUint)(aF->iSpEl0 >> 32), (TUint)aF->iSpEl0, (TUint)(lo >> 32), (TUint)lo, (TUint)(hi - lo));
 			for (TInt k = 0; k < 10 && fp >= lo && fp + 16 <= hi && !(fp & 7); ++k)
 				{
 				TUint64 rec[2];
@@ -520,6 +522,19 @@ extern "C" void el0_sync(SA64UserFrame* aF)
 				if (Lp64RomWhere) Lp64RomWhere("caller", rec[1]);
 				if (rec[0] <= fp) break;
 				fp = rec[0];
+				}
+			// and the words on the user stack above SP that look like ROM code addresses (frames without records)
+			TUint64 sp = aF->iSpEl0;
+			for (TInt k = 0, hits = 0; k < 96 && hits < 20 && sp >= lo && sp + 8 <= hi; ++k, sp += 8)
+				{
+				TUint64 w;
+				kumemget(&w, (const TAny*)sp, sizeof(w));
+				if (w >= 0x180000000ull && w < 0x1a0000000ull)
+					{
+					Kern::Printf("  [kill] stack +%03x: %08x%08x", (TUint)(sp - aF->iSpEl0), (TUint)(w >> 32), (TUint)w);
+					if (Lp64RomWhere) Lp64RomWhere("^", w);
+					++hits;
+					}
 				}
 			}
 		}
