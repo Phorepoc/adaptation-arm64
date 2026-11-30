@@ -504,7 +504,24 @@ extern "C" void el0_sync(SA64UserFrame* aF)
 			(TUint)(aF->iElr >> 32), (TUint)aF->iElr, (TUint)(aF->iX[30] >> 32), (TUint)aF->iX[30]);
 		if (Lp64RomWhere) { Lp64RomWhere("PC", aF->iElr); Lp64RomWhere("LR", aF->iX[30]); }
 		if ((TUint)a[0] == 0xffff8001u)	// a self-panic: this thread's own user stack (the caller of User::Panic)
+			{
 			Lp64DumpUserCaller();
+			// (2026-11-30) this exec's own frame-pointer chain (x29 -> {next x29, x30}): the callers of User::Panic.
+			// The per-CPU EL0 frame above is the thread's last EXCEPTION entry, not this exec. Bounded by the
+			// thread's user stack and 10 frames.
+			DThread* t = TheCurrentThread;
+			const TUint64 lo = (TUint64)t->iUserStackRunAddress, hi = lo + (TUint64)t->iUserStackSize;
+			TUint64 fp = aF->iX[29];
+			for (TInt k = 0; k < 10 && fp >= lo && fp + 16 <= hi && !(fp & 7); ++k)
+				{
+				TUint64 rec[2];
+				kumemget(rec, (const TAny*)fp, sizeof(rec));
+				Kern::Printf("  [kill] caller %d: %08x%08x", k, (TUint)(rec[1] >> 32), (TUint)rec[1]);
+				if (Lp64RomWhere) Lp64RomWhere("caller", rec[1]);
+				if (rec[0] <= fp) break;
+				fp = rec[0];
+				}
+			}
 		}
 	if (flags & KExecFlagClaim)
 		NKern::LockSystem();
