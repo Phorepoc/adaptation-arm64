@@ -209,9 +209,18 @@ TInt A::VariantHal(TInt aFunction, TAny* a1, TAny*)
 	return KErrNone;
 	}
 
-// TODO: the PL031 RTC or the board's RTC, through a board hook.
-TInt A::SystemTimeInSecondsFrom2000(TInt& aTime) { aTime = 0; return KErrNone; }
-TInt A::SetSystemTimeInSecondsFrom2000(TInt) { return KErrNone; }
+// The hardware clock (the kernel's secure time, UTC): the board's battery-backed RTC through its hooks. A board
+// without one says so, and the kernel starts from the ROM's timestamp (P::InitSystemTime).
+extern "C" TInt Arm64BoardRtcRead(TInt& aSecondsFrom2000) __attribute__((weak));
+extern "C" TInt Arm64BoardRtcWrite(TInt aSecondsFrom2000) __attribute__((weak));
+TInt A::SystemTimeInSecondsFrom2000(TInt& aTime)
+	{
+	return &Arm64BoardRtcRead ? Arm64BoardRtcRead(aTime) : KErrNotSupported;
+	}
+TInt A::SetSystemTimeInSecondsFrom2000(TInt aTime)
+	{
+	return &Arm64BoardRtcWrite ? Arm64BoardRtcWrite(aTime) : KErrNotSupported;
+	}
 
 extern "C" void Arm64BoardFatal(const char* aCat, TInt aCatLen, TInt aFault) __attribute__((weak));
 void A::StartCrashDebugger(const TAny* aCat, TInt aFault)
