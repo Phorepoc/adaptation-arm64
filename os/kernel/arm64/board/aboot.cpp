@@ -352,6 +352,13 @@ extern "C" void Arm64BoardFatal(const char* aCat, TInt aCatLen, TInt aFault)
 	for (;;) __asm__ __volatile__("msr daifset, #2; wfe");
 	}
 
+// (2026-11-30) exc_fatal reads page tables and stack words to explain a fault; each read is probed first (AT S1E1R:
+// PAR_EL1 bit 0 = no translation), so the diagnostics never take a second abort before the flush and the reset
+static TBool Readable(const void* aVa)
+	{
+	u64 par; __asm__ __volatile__("at s1e1r, %1; isb; mrs %0, par_el1" : "=r"(par) : "r"(aVa));
+	return !(par & 1);
+	}
 extern "C" void exc_fatal(u64 kind, u64 esr, u64 elr, u64 far, u64 lr)
 	{
 	gPrintLock = 0;		// the fault may have hit inside kputs
@@ -364,15 +371,17 @@ extern "C" void exc_fatal(u64 kind, u64 esr, u64 elr, u64 far, u64 lr)
 	kputs("  after TLBI VMALLE1: PAR "); kputhex(par); kputs("\n");
 	if (far >= KLp64KernelVaBase && gTicks)
 		{	// the kernel PD entry for FAR's chunk, the PT window slot holding that table, and FAR's PTE in it
-		const u64 pde = ((const u64*)(KPageDirectoryBase + ((TLinAddr)KNumOsAsids << KPageDirectoryShift)))[(far - KLp64KernelVaBase) >> KChunkShift];
+		const u64* pdep = ((const u64*)(KPageDirectoryBase + ((TLinAddr)KNumOsAsids << KPageDirectoryShift))) + ((far - KLp64KernelVaBase) >> KChunkShift);
+		const u64 pde = Readable(pdep) ? *pdep : 0;
 		kputs("  PDE "); kputhex(pde); kputs("\n");
 		{ u64 t1; __asm__ __volatile__("mrs %0, ttbr1_el1" : "=r"(t1)); kputs("  TTBR1 "); kputhex(t1); kputs(" boot PD phys "); kputhex(gPdPhysDbg); kputs("\n");
-		  const u64* l1 = (const u64*)(KSuperPageLinAddr + (6 << 12)); for (TInt i = 0; i < 4; ++i) { kputs("  L1 "); kputhex(l1[i]); } kputs("\n"); }
+		  const u64* l1 = (const u64*)(KSuperPageLinAddr + (6 << 12)); for (TInt i = 0; i < 4 && Readable(l1 + i); ++i) { kputs("  L1 "); kputhex(l1[i]); } kputs("\n"); }
 		const u64* win = (const u64*)KPageTableBase;	// PT0 = the window's own page table
-		for (TUint s = 0; s < (TUint)(KChunkSize >> KPageShift); ++s)
+		for (TUint s = 0; s < (TUint)(KChunkSize >> KPageShift) && Readable(win + s); ++s)
 			if ((win[s] & KPdePtePhysAddrMask) == (pde & KPdePtePhysAddrMask) && (win[s] & KPdePtePresent))
 				{
-				kputs("  PT window slot "); kputdec(s); kputs(" PTE "); kputhex(((const u64*)(KPageTableBase + ((TLinAddr)s << KPageShift)))[(far >> KPageShift) & (KChunkMask >> KPageShift)]); kputs("\n");
+				const u64* pte = ((const u64*)(KPageTableBase + ((TLinAddr)s << KPageShift))) + ((far >> KPageShift) & (KChunkMask >> KPageShift));
+				kputs("  PT window slot "); kputdec(s); kputs(" PTE "); kputhex(Readable(pte) ? *pte : 0); kputs("\n");
 				}
 		}
 	}
@@ -381,7 +390,7 @@ extern "C" void exc_fatal(u64 kind, u64 esr, u64 elr, u64 far, u64 lr)
 	u64 sp; __asm__ __volatile__("mov %0, sp" : "=r"(sp));
 	const u64* s = (const u64*)sp;
 	TInt n = 0;
-	for (TInt i = 0; i < 512 && n < 24; ++i)
+	for (TInt i = 0; i < 512 && n < 24 && Readable(s + i); ++i)
 		if (s[i] >= (u64)_start && s[i] < (u64)(_etext ? _etext : _end)) { kputs("  stack "); kputhex(s[i]); kputs("\n"); ++n; }
 	}
 	Flush();
@@ -389,6 +398,7 @@ extern "C" void exc_fatal(u64 kind, u64 esr, u64 elr, u64 far, u64 lr)
 		for (TInt i = 0; i < 24; ++i)
 			{
 			const u64* p = (const u64*)(KPageTableInfoBase + i*32);
+			if (!Readable(p) || !Readable(p + 3)) break;
 			kputs("  pti "); kputdec(i); for (TInt j = 0; j < 4; ++j) { kputs(" "); kputhex(p[j]); } kputs("\n");
 			}
 	Flush();

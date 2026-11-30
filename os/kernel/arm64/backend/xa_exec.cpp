@@ -396,6 +396,20 @@ extern "C" void Lp64DumpUserCaller()
 	const TInt c = NKern::CurrentCpu();
 	SA64UserFrame* f = LastEl0FrameC[c];
 	if (!f) { Kern::Printf("  [exit] no EL0 frame"); return; }
+	{	// (2026-11-30) the kernel-side call chain of the exiting thread (it exits in its own context): the kernel-text
+		// words on its supervisor stack, newest first -- a thread panicked KERN-EXEC 0 before its first EL0 entry
+		// (ewsrv's pthread) has no user frame at all, only this. Bounded by the stack's top and 24 entries.
+	extern char _start[] __attribute__((weak)), _etext[] __attribute__((weak));
+	DThread* t = TheCurrentThread;
+	TUint64 sp; __asm__ __volatile__("mov %0, sp" : "=r"(sp));
+	const TUint64 top = (TUint64)t->iSupervisorStack + t->iSupervisorStackSize;
+	if (_start && _etext && sp < top && top - sp <= (TUint64)t->iSupervisorStackSize)
+		{
+		TInt n = 0;
+		for (const TUint64* w = (const TUint64*)sp; (TUint64)w < top && n < 24; ++w)
+			if (*w >= (TUint64)_start && *w < (TUint64)_etext) { Kern::Printf("  [exit] kstack %08x%08x", (TUint)(*w >> 32), (TUint)*w); ++n; }
+		}
+	}
 	if (LastEl0ThreadC[c] != NKern::CurrentThread())
 		{	// another thread's frame: its stack is in ANOTHER process's address space (or gone) -- reading it through
 			// kumemget took a kernel data abort (after a WSERV panic). Print nothing.
