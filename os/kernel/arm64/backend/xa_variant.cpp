@@ -132,8 +132,22 @@ void A::Init1()
 void A::Init2() {}
 
 #ifdef __SMP__
-void A::InitAPs() {}		// TODO: K::InitAP per DTB cpu node (the board brings the APs up itself today)
-void A::Init2AP() {}
+// the application processors (kernel/arm/cinit.cpp's shape): one K::InitAP per CPU the board has (Arm64_NumCpus, its
+// PSCI CPU_ON in NKern::BootAP); a board without them stays on one CPU
+extern "C" __attribute__((weak)) TInt Arm64_NumCpus() { return 1; }
+extern "C" __attribute__((weak)) void Arm64_StartTickAP() {}
+void A::InitAPs()
+	{
+	const TInt ncpus = Arm64_NumCpus();
+	for (TInt i = 1; i < ncpus; ++i)
+		{
+		SArm64APBootInfo info;
+		memclr(&info, sizeof(info));
+		info.iCpu = i;					// the MPIDR affinity-0 number (A53 clusters: CPU i = Aff0 i)
+		K::InitAP(i, &info, 500);
+		}
+	}
+void A::Init2AP() { Arm64_StartTickAP(); }	// this AP's own tick (ApMainGeneric, after NKern::Init on it)
 #endif
 
 // kernel/x86/cexec.cpp: the dummy message queue KernMsgTest uses

@@ -183,9 +183,8 @@ extern "C" void __phore_thread_unlock(void)
 	if (ipis) send_resched_ipis(ipis);
 	ss.iKernLockCount = 0;
 	}
-#ifndef BOARD_HAS_AP_MAIN
-extern "C" void ap_main(u64) { for (;;) __asm__ __volatile__("wfe"); }	// APs: not started yet (A::InitAPs)
-#endif
+// an application processor's tick (A::Init2AP, on that CPU once its subscheduler is live): its own generic timer
+extern "C" void Arm64_StartTickAP() { timer_arm(); }
 
 /* ---- device interrupts (GICv3 SPIs): the kernel's Interrupt class (ekern/kernel/assp.h). anId = the GIC INTID
  * (a board's device interrupts). SPIs are routed to CPU 0, group 1, priority 0x80. Added for
@@ -271,14 +270,24 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 		++ss.iSSX.iIpiCount;
 	else if (id == TIMER_INTID)
 		{
+		// every CPU has its own generic-timer tick (an AP's from A::Init2AP): each samples its own busy % and ends
+		// its current thread's timeslice; the timer queue, gTicks and the board's tick hooks (the trial watchdog and
+		// its stop, the SD log) run on CPU 0 only
+		static volatile u32 busyN[4], allN[4];
+		{
+		const TInt c = ss.iCpuNum & 3;
+		__atomic_add_fetch(&allN[c], 1, __ATOMIC_RELAXED);
+		// busy = a real thread other than the CPU's null thread (no current thread = asleep in the scheduler's
+		// select loop, A64_ReschedSelect's wfi: SelectNextThread leaves iCurrentThread NULL when nothing is ready)
+		if (ss.iCurrentThread && ss.iCurrentThread != ss.iInitialThread) __atomic_add_fetch(&busyN[c], 1, __ATOMIC_RELAXED);
+		}
+		if (ss.iCpuNum == 0)
+		{
 		TheTimerQ.Tick();
 		u64 t = ++gTicks;
 		BoardTickEarly(ss, t, aFrame);
-		{	// per-CPU busy %, sampled at each CPU's own tick (not the null thread = busy), every 5 s: the
-			// slot B image has no [mon] line -- a CPU spike seen on the phone during an app run gets a number
-		static volatile u32 busyN[4], allN[4];
-		const TInt c = ss.iCpuNum & 3;
-		++allN[c]; if (ss.iCurrentThread != ss.iInitialThread) ++busyN[c];
+		{	// per-CPU busy %, every 5 s: the slot B image has no [mon] line -- a CPU spike seen on the phone during
+			// an app run gets a number
 		if ((t % 5000) == 0)
 			{
 			kputs("[busy] cpu0..3 %:");
@@ -298,6 +307,7 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 				kputs("NULL THREAD + TICK PASS: EKA2 ekern idles in the null thread, 1 ms tick running\n");
 			}
 		BoardTickLate(t);
+		}
 		NThreadBase* cur = ss.iCurrentThread;
 		if (cur) cur->iTime = 0;
 		ss.iRescheduleNeededFlag = TRUE;
@@ -916,4 +926,68 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 	BoardEnterKernel();
 	__asm__ __volatile__("mov sp, %0; mov x29, xzr; bl KernelMain" : : "r"(initSp) : "memory");
 	Die("KernelMain returned");
+	}
+
+/* ---- the application processors: A::InitAPs (xa_variant.cpp) -> K::InitAP (one idle thread per CPU) ->
+ * NKern::BootAP here: PSCI CPU_ON starts the CPU at secondary_entry (bootstrap/smp_entry.S: EL2 -> EL1, the bootstrap
+ * tables, MMU on, ap_stacks), which calls ap_main(cpu). ap_main takes the kernel's LIVE translation (CPU 0's TCR and
+ * TTBR1, ASID 0's TTBR0, as kmain_high left them), the vectors, this CPU's subscheduler (tpidr_el1) and its GIC CPU
+ * interface, then moves onto the idle thread's supervisor stack and calls iMain = ApMainGeneric (NKern::Init on
+ * this CPU, M::Init2AP, A::Init2AP = its tick, then the idle loop). BOARD_NUM_CPUS limits the count (default 4). */
+#ifndef BOARD_NUM_CPUS
+#define BOARD_NUM_CPUS 4
+#endif
+extern "C" TInt Arm64_NumCpus() { return BOARD_NUM_CPUS < KMaxCpus ? BOARD_NUM_CPUS : KMaxCpus; }
+extern "C" char secondary_entry[];
+static volatile SAPBootInfo* volatile gApInfo[KMaxCpus];
+static volatile u64 gApTcr, gApTtbr1, gApTtbr0;
+static volatile TUint32 gApAlive;
+
+extern "C" void ap_main(u64 aCpu)
+	{
+	__asm__ __volatile__("dsb ish; msr tcr_el1, %0; msr ttbr1_el1, %1; msr ttbr0_el1, %2; isb; tlbi vmalle1; dsb ish; isb"
+		: : "r"(gApTcr), "r"(gApTtbr1), "r"(gApTtbr0) : "memory");
+	__asm__ __volatile__("msr vbar_el1, %0; isb" : : "r"(vectors_el1));
+	TSubScheduler& ss = TheSubSchedulers[aCpu];
+	ss.iSSX.iIrqNestCount = -1;
+	__asm__ __volatile__("msr tpidr_el1, %0" : : "r"(&ss));
+	gic_init_cpu((TInt)aCpu);
+	volatile SAPBootInfo* info = gApInfo[aCpu];
+	const u64 sp = ((u64)info->iInitStackBase + info->iInitStackSize) & ~(u64)0xF;
+	const u64 fn = (u64)info->iMain;
+	__atomic_store_n(&gApAlive, 1, __ATOMIC_RELEASE);
+	__asm__ __volatile__("mov sp, %0; mov x0, %1; mov x29, xzr; br %2" : : "r"(sp), "r"(info), "r"(fn) : "x0", "x29", "memory");
+	for (;;) __asm__ __volatile__("wfe");
+	}
+
+TInt NKern::BootAP(volatile SAPBootInfo* aInfo)
+	{
+	const TInt cpu = TheScheduler.iNumCpus;		// the index NThread::Create(initial) hands out next (K::InitAP is serial)
+	if (cpu >= Arm64_NumCpus())
+		return KErrNotSupported;
+	u64 v;
+	__asm__ __volatile__("mrs %0, tcr_el1" : "=r"(v)); gApTcr = v;
+	__asm__ __volatile__("mrs %0, ttbr1_el1" : "=r"(v)); gApTtbr1 = v;
+	gApTtbr0 = (u64)Asid0L1 - KVA_OFF;
+	gApInfo[cpu] = aInfo;
+	gApAlive = 0;
+	__asm__ __volatile__("dsb sy" : : : "memory");
+	const u64 entry = (u64)secondary_entry - KVA_OFF;
+	kputs("[smp] BootAP: cpu "); kputdec((u64)cpu); kputs(" (MPIDR aff0 "); kputdec(aInfo->iCpu); kputs(") PSCI CPU_ON at ");
+	kputhex(entry); kputs("\n");
+	const TUint64 r = PsciCall(KPsciCpuOn64, aInfo->iCpu, entry, (TUint64)cpu);
+	if (r)
+		{
+		kputs("[smp] BootAP: CPU_ON returned "); kputhex(r); kputs("\n");
+		return KErrGeneral;
+		}
+	for (TInt i = 0; i < 1000 && !__atomic_load_n(&gApAlive, __ATOMIC_ACQUIRE); ++i)
+		Kern::NanoWait(1000000);
+	if (!__atomic_load_n(&gApAlive, __ATOMIC_ACQUIRE))
+		{
+		kputs("[smp] BootAP: cpu "); kputdec((u64)cpu); kputs(" did not start\n");
+		return KErrTimedOut;
+		}
+	kputs("[smp] BootAP: cpu "); kputdec((u64)cpu); kputs(" is up on the kernel tables\n");
+	return KErrNone;
 	}
