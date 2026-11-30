@@ -184,6 +184,7 @@ extern "C" void __phore_thread_unlock(void)
 	ss.iKernLockCount = 0;
 	}
 // an application processor's tick (A::Init2AP, on that CPU once its subscheduler is live): its own generic timer
+extern "C" void generic_ipi_isr(TSubScheduler* aS);
 extern "C" void Arm64_StartTickAP() { timer_arm(); }
 
 /* ---- device interrupts (GICv3 SPIs): the kernel's Interrupt class (ekern/kernel/assp.h). anId = the GIC INTID
@@ -268,6 +269,8 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 		;
 	else if (id == RESCHED_IPI_VECTOR)
 		++ss.iSSX.iIpiCount;
+	else if (id == GENERIC_IPI_VECTOR)	// a cross-CPU call (TGenericIPI: DetachTiedEvents, the timer queue, memory
+		generic_ipi_isr(&ss);			// model TLB shootdowns...): run the queued handlers -- nkernsmp/nkern.cpp
 	else if (id == TIMER_INTID)
 		{
 		// every CPU has its own generic-timer tick (an AP's from A::Init2AP): each samples its own busy % and ends
@@ -280,6 +283,14 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 		// busy = a real thread other than the CPU's null thread (no current thread = asleep in the scheduler's
 		// select loop, A64_ReschedSelect's wfi: SelectNextThread leaves iCurrentThread NULL when nothing is ready)
 		if (ss.iCurrentThread && ss.iCurrentThread != ss.iInitialThread) __atomic_add_fetch(&busyN[c], 1, __ATOMIC_RELAXED);
+		// where a busy CPU spends its time: every 2 s of its own ticks, the interrupted pc / lr (the saved frame:
+		// x30 at [30], ELR at [31]) and the thread -- map pcs with the boot's "[aboot] ROM ... code" lines
+		static u32 spinN[4];
+		if (++spinN[c] % 2000 == 0 && ss.iCurrentThread && ss.iCurrentThread != ss.iInitialThread)
+			{
+			kputs("[spin] cpu "); kputdec((u64)c); kputs(" pc "); kputhex(aFrame[31]); kputs(" lr "); kputhex(aFrame[30]);
+			kputs(" nthread "); kputhex((u64)ss.iCurrentThread); kputs("\n");
+			}
 		}
 		if (ss.iCpuNum == 0)
 		{
