@@ -122,10 +122,22 @@ TInt A::CreateVariant(const TAny*, TInt aMode)
 	return KErrNone;
 	}
 
+// The initial time: the kernel's default handler (P::DefaultInitialTime) ignores the hardware clock on a cold start,
+// which is every boot here; a battery-backed RTC keeps the time across them, so a board that has one is asked
+// regardless (its hook says KErrNotReady when the clock was never set, and the kernel then uses the ROM timestamp).
+extern "C" TInt Arm64BoardRtcRead(TInt& aSecondsFrom2000) __attribute__((weak));
+static TInt Arm64InitialTime()
+	{
+	TInt s;
+	return Arm64BoardRtcRead(s) == KErrNone ? s : KErrCorrupt;
+	}
+
 void A::Init1()
 	{
 	TheSuperPage().iStartupReason = EStartupColdReset;	// TODO: warm-reset detection (superpage signature)
 	K::ColdStart = ETrue;
+	if (&Arm64BoardRtcRead)
+		Kern::SetInitialTimeHandler(Arm64InitialTime);
 	NTimerQ::Init1(KVirtTickPeriodUs);
 	Arm64_StartTick(KVirtTickPeriodUs);
 	}
@@ -211,7 +223,6 @@ TInt A::VariantHal(TInt aFunction, TAny* a1, TAny*)
 
 // The hardware clock (the kernel's secure time, UTC): the board's battery-backed RTC through its hooks. A board
 // without one says so, and the kernel starts from the ROM's timestamp (P::InitSystemTime).
-extern "C" TInt Arm64BoardRtcRead(TInt& aSecondsFrom2000) __attribute__((weak));
 extern "C" TInt Arm64BoardRtcWrite(TInt aSecondsFrom2000) __attribute__((weak));
 TInt A::SystemTimeInSecondsFrom2000(TInt& aTime)
 	{
