@@ -29,6 +29,14 @@ DPhysicalDevice* CreatePhysicalDevice_uart() __attribute__((weak));
 void Arm64StartInput() __attribute__((weak));
 TInt InitExtension_surfmgr() __attribute__((weak));				// NGA: the 2010 surface manager (surfacemgrcommon)
 DLogicalDevice* CreateLogicalDevice_surfmgr() __attribute__((weak));
+// kernel-lp64's ROM builder (p64rom.inc): the factory of a kind-3 ROM entry, by the 32-bit ROM's ids (pdk
+// make_phorepoc_rom.sh --builtin-device): 9 = surfacemanagerdriver.ldd when the board links the surface manager in.
+// It runs from kmain_high, with the kernel mapped (no boot-hook section needed, unlike x64).
+extern "C" TLinAddr Lp64BuiltinDevice(TUint32 aId)
+	{
+	if (aId == 9) return (TLinAddr)&CreateLogicalDevice_surfmgr;
+	return 0;
+	}
 
 void Arm64StartMediaExtensions()
 	{
