@@ -313,7 +313,13 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 	if (id >= 32)
 		;
 	else if (id == RESCHED_IPI_VECTOR)
+		{	// as the 2010 nkernsmp/x86/vectors.cia resched_ipi: the IPI itself means "reschedule" -- the sender's ReadyT
+			// only queued it (ss0.iReschedIPIs), it never sets this CPU's flag. Until 2026-12-01 the IPI was only
+			// counted; every CPU's 1 ms tick forced a reschedule and hid it. Without that tick an idle AP never ran
+			// the thread readied on it (the boot stopped with CPU 0 idle and a ready thread on CPU 1).
 		++ss.iSSX.iIpiCount;
+		ss.iRescheduleNeededFlag = TRUE;
+		}
 	else if (id == GENERIC_IPI_VECTOR)	// a cross-CPU call (TGenericIPI: DetachTiedEvents, the timer queue, memory
 		generic_ipi_isr(&ss);			// model TLB shootdowns...): run the queued handlers -- nkernsmp/nkern.cpp
 	else if (id == TIMESLICE_INTID)
