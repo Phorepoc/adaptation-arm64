@@ -370,6 +370,9 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 			TBool idle = cur == ss.iInitialThread;
 			kputs("[aboot] tick "); kputdec(t); kputs(": current thread ");
 			kputs(idle ? "= the null (initial) thread" : "!= the null thread");
+			kputs(" pc "); kputhex(aFrame[31]); kputs(" lr "); kputhex(aFrame[30]);
+			kputs(" klock "); kputdec((u64)ss.iKernLockCount); kputs(" resched "); kputdec((u64)ss.iRescheduleNeededFlag);
+			kputs(" dfc "); kputdec((u64)ss.iDfcPendingFlag); kputs(" nthread "); kputhex((u64)cur);
 			BoardTickNote();
 			kputs("\n");
 			static TBool passed; if (t >= 3000 && idle && !passed && (passed = TRUE))
