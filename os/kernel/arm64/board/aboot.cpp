@@ -77,7 +77,8 @@ static void EarlyFlushLine();
 extern "C" void kputs(const char* s)
 	{
 	TUint64 d; __asm__ __volatile__("mrs %0, daif; msr daifset, #2" : "=r"(d));
-	while (__atomic_exchange_n(&gPrintLock, 1, __ATOMIC_ACQUIRE)) {}
+	while (__atomic_exchange_n(&gPrintLock, 1, __ATOMIC_ACQUIRE))	// test-and-test-and-set, as TSpinLock (an exchange
+		while (__atomic_load_n(&gPrintLock, __ATOMIC_RELAXED)) {}	// loop starves LL/SC atomics in the lock's cache line)
 	BoardPrintEnter(s, (u64)__builtin_return_address(0));
 	TBool nl = FALSE;
 	for (; *s; s++) { if (*s == '\n') { kputc('\r'); nl = TRUE; } kputc(*s); }

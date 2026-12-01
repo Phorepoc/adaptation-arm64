@@ -58,15 +58,22 @@ extern "C" void* __dso_handle = 0;
 extern "C" int __cxa_atexit(void (*)(void*), void*, void*) { return 0; }
 
 /* =====================================================================
- *  Spin locks  (real: test-and-set on iLock; x86 LOCK RMW is a full fence)
+ *  Spin locks  (real: test-and-TEST-and-set on iLock)
  *  Order checking is a debug-only nicety and is elided here.
+ *  A waiter spins on a plain load and tries the exchange only when the lock reads free. The old loop exchanged
+ *  continuously (ldaxr + stxr of 1, even while the lock was held): every stxr wrote the lock's cache line and cleared
+ *  the exclusive monitor of any other CPU doing an LL/SC atomic in that line. On the phone (2026-12-01, the 2010
+ *  DoIdle protocol) CPU 0 held TheScheduler.iIdleSpinLock with interrupts masked and its __e32_atomic_and_acq32 on
+ *  iCpusNotIdle -- the same line -- failed its stlxr forever while CPU 1 spun on the lock: every CPU froze silently
+ *  (per-CPU crumb marks: CPU 0 inside the locked section, CPU 1 in LockOnly, CPUs 2-3 in the idle wfi).
  * ===================================================================== */
 EXPORT_C TSpinLock::TSpinLock(TUint /*aOrder*/) { iLock = 0; }
 
 static inline void spin_acquire(volatile TUint64& l)
     {
     while (__atomic_exchange_n(&l, 1, __ATOMIC_ACQUIRE))
-        __asm__ __volatile__("yield");
+        while (__atomic_load_n(&l, __ATOMIC_RELAXED))
+            __asm__ __volatile__("yield");
     }
 static inline void spin_release(volatile TUint64& l)
     { __atomic_store_n(&l, 0, __ATOMIC_RELEASE); }
