@@ -74,11 +74,24 @@ extern "C" { volatile TUint32 gPsciConduit = BOARD_PSCI_CONDUIT; }	// from the f
 extern "C" { volatile TUint32 gPsciConduit; }
 #endif
 static void EarlyFlushLine();
+// the CPU (1 + MPIDR Aff0) that took a fatal exception owns the console from then on: exc_fatal clears gPrintLock
+// (the fault may have hit inside kputs), so without this every other CPU's output interleaved with the fatal report
+// character by character (2026-12-01: the ELR of a WLAN-scan abort was unreadable). Any other CPU parks here.
+static volatile TUint32 gFatalOwner;
+static inline TUint32 ThisCpuTag() { u64 m; __asm__ __volatile__("mrs %0, mpidr_el1" : "=r"(m)); return (TUint32)(m & 0xff) + 1; }
+static void ParkIfNotFatalOwner()
+	{
+	const TUint32 o = __atomic_load_n(&gFatalOwner, __ATOMIC_ACQUIRE);
+	if (o && o != ThisCpuTag())
+		for (;;) __asm__ __volatile__("msr daifset, #3; wfe");
+	}
 extern "C" void kputs(const char* s)
 	{
 	TUint64 d; __asm__ __volatile__("mrs %0, daif; msr daifset, #2" : "=r"(d));
+	ParkIfNotFatalOwner();
 	while (__atomic_exchange_n(&gPrintLock, 1, __ATOMIC_ACQUIRE))	// test-and-test-and-set, as TSpinLock (an exchange
-		while (__atomic_load_n(&gPrintLock, __ATOMIC_RELAXED)) {}	// loop starves LL/SC atomics in the lock's cache line)
+		while (__atomic_load_n(&gPrintLock, __ATOMIC_RELAXED))		// loop starves LL/SC atomics in the lock's cache line)
+			ParkIfNotFatalOwner();
 	BoardPrintEnter(s, (u64)__builtin_return_address(0));
 	TBool nl = FALSE;
 	for (; *s; s++) { if (*s == '\n') { kputc('\r'); nl = TRUE; } kputc(*s); }
@@ -443,6 +456,12 @@ static TBool Readable(const void* aVa)
 	}
 extern "C" void exc_fatal(u64 kind, u64 esr, u64 elr, u64 far, u64 lr)
 	{
+	{	// the first fatal CPU takes the console for good; a second one parks (its report would interleave)
+	TUint32 none = 0;
+	if (!__atomic_compare_exchange_n(&gFatalOwner, &none, ThisCpuTag(), false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)
+		&& none != ThisCpuTag())
+		for (;;) __asm__ __volatile__("msr daifset, #3; wfe");
+	}
 	gPrintLock = 0;		// the fault may have hit inside kputs
 	kputs("\nFATAL exception kind "); kputdec(kind); kputs(" ESR "); kputhex(esr); kputs(" ELR "); kputhex(elr);
 	kputs(" FAR "); kputhex(far); kputs(" LR "); kputhex(lr); kputs("\n");
