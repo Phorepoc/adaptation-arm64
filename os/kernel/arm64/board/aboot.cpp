@@ -373,6 +373,11 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 			kputs(" pc "); kputhex(aFrame[31]); kputs(" lr "); kputhex(aFrame[30]);
 			kputs(" klock "); kputdec((u64)ss.iKernLockCount); kputs(" resched "); kputdec((u64)ss.iRescheduleNeededFlag);
 			kputs(" dfc "); kputdec((u64)ss.iDfcPendingFlag); kputs(" nthread "); kputhex((u64)cur);
+			kputs(" rdy");
+			for (TInt i = 0; i < 4; ++i) { kputs(" "); kputdec((u64)(TUint)TheSubSchedulers[i].iRdyThreadCount); }
+			kputs(" ncpu "); kputdec((u64)TheScheduler.iNumCpus);
+			kputs(" accept "); kputhex((u64)TheScheduler.iThreadAcceptCpus);
+			kputs(" notidle "); kputhex((u64)TheScheduler.iCpusNotIdle);
 			BoardTickNote();
 			kputs("\n");
 			static TBool passed; if (t >= 3000 && idle && !passed && (passed = TRUE))
