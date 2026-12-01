@@ -7,14 +7,16 @@ PHE_LOAD_VA = 0xFFFFFF8000000000 + PHE_LOAD_PA;
 SECTIONS {
     . = PHE_LOAD_VA;
     .head : { *(.head) }
+    /* a board's boot-config word (PHE_BOOTCFG_OFF, 0 = none): its loader script may store 8 bytes at that image offset
+     * before the jump (e.g. a RAM-size setting the loader reads from the card). Keep it a hole right after the entry
+     * (.head, a few instructions that branch into .text): everything else follows it, so the kernel's size is not
+     * bounded by the offset (with the hole after .rodata, the text + rodata had to fit below it -- 1 MB on the
+     * first board to link its full driver set). */
+    . = PHE_BOOTCFG_OFF ? PHE_LOAD_VA + PHE_BOOTCFG_OFF : .;
+    .bootcfg : { __bootcfg = .; . += PHE_BOOTCFG_OFF ? 8 : 0; }
     .text : { *(.text*) }
     .rodata : { *(.rodata*) }
     .init_array : { __init_array_start = .; KEEP(*(SORT(.init_array.*))) KEEP(*(.init_array)) __init_array_end = .; }
-    /* a board's boot-config word (PHE_BOOTCFG_OFF, 0 = none): its loader script may store 8 bytes at that image offset
-     * before the jump (e.g. a RAM-size setting the loader reads from the card). Keep it a hole:
-     * the text/rodata must end before it (else the link fails moving . backwards), the data (and the ROM) after it. */
-    . = PHE_BOOTCFG_OFF ? PHE_LOAD_VA + PHE_BOOTCFG_OFF : .;
-    .bootcfg : { __bootcfg = .; . += PHE_BOOTCFG_OFF ? 8 : 0; }
     .data : { *(.data*) }
     . = ALIGN(4096);
     .bss (NOLOAD) : { *(.bss.pt) . = ALIGN(16); __bss_zero_start = .; *(.bss*) *(COMMON) . = ALIGN(16); __bss_zero_end = .; }

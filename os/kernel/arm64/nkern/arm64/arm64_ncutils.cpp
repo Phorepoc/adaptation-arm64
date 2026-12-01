@@ -23,6 +23,16 @@ EXPORT_C TInt NKern::DisableAllInterrupts()
 	__asm__ __volatile__("mrs %0, daif\n\tmsr daifset, #2" : "=r"(f) : : "memory");
 	return (TInt)(f & 0x80);
 	}
+/* The ARM levels (1 = IRQ, 2 = IRQ + FIQ): this kernel takes no FIQs, so every level above 0 masks IRQ; 0 masks
+   nothing. The token is the same as DisableAllInterrupts' (RestoreInterrupts takes either). */
+EXPORT_C TInt NKern::DisableInterrupts(TInt aLevel)
+	{
+	TUint64 f;
+	__asm__ __volatile__("mrs %0, daif" : "=r"(f) : : "memory");
+	if (aLevel > 0)
+		__asm__ __volatile__("msr daifset, #2" : : : "memory");
+	return (TInt)(f & 0x80);
+	}
 EXPORT_C void NKern::EnableAllInterrupts() { __asm__ __volatile__("msr daifclr, #2" : : : "memory"); }
 EXPORT_C void NKern::RestoreInterrupts(TInt aRestoreData)
 	{
