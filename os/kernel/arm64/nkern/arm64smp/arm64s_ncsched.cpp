@@ -153,21 +153,51 @@ extern "C" void send_irq_ipi(TSubScheduler* aSS)
 /* =====================================================================
  *  Per-CPU timer / thread-time bookkeeping  (real, simplified)
  * ===================================================================== */
+/* The per-CPU timeslice timer = this CPU's CNTV (the board's tick model, aboot.cpp), as the 2010 nkernsmp/arm local
+ * timer: iTime is in NKern::TimesliceTicks units (TimerMax per second); the timer counts CNTFRQ. Until 2026-12-01 the
+ * timer was a periodic 1 ms tick on every CPU that zeroed iTime each tick (1 ms timeslices). */
+static TUint64 SliceCounts()		/* counter ticks per iTime unit */
+    {
+    static TUint64 c;
+    if (!c)
+        {
+        TUint64 f;
+        __asm__ __volatile__("mrs %0, cntfrq_el0" : "=r"(f));
+        const TInt u = NKern::TimesliceTicks(1000000);	/* iTime units per second */
+        c = u > 0 ? f / (TUint64)u : f / 1000;
+        if (!c) c = 1;
+        }
+    return c;
+    }
+
+/* as the 2010 ncsched.cia: if the thread is timesliced, its remaining time from the local timer (the timer keeps
+   running); an expired (negative) count = zero */
 void TSubScheduler::SaveTimesliceTimer(NThreadBase* aT)
     {
-    /* Deliberate no-op for this board's timer model: the LAPIC timeslice timer is armed
-     * FIXED-PERIODIC and board_smp_tick zeroes iTime each tick, so there is no per-thread
-     * one-shot INITCNT reload with a residual to reclaim. (The x86 backend reads CURRCNT
-     * and rescales via iTimerFreqRI; that would only apply under per-thread timer arming,
-     * a different model. The timestamp side IS real: NKern::Timestamp()=rdtsc with a
-     * PIT-calibrated NKern::TimestampFrequency(), so UpdateThreadTimes accrues true time.) */
-    (void)aT;
+    if (aT->iTime <= 0 || aT == iInitialThread)	/* (2010: i_NThread_Initial) */
+        return;
+    TUint64 tv;
+    __asm__ __volatile__("isb; mrs %0, cntv_tval_el0" : "=r"(tv));
+    const TInt32 left = (TInt32)tv;
+    const TUint64 c = SliceCounts();
+    aT->iTime = left <= 0 ? 0 : (TInt)(((TUint64)left + c / 2) / c);
     }
 
 void TSubScheduler::UpdateThreadTimes(NThreadBase* aOld, NThreadBase* aNew)
     {
     if (!aOld) aOld = iInitialThread;
     if (!aNew) aNew = iInitialThread;
+    if (aNew != aOld || aNew->iTime <= 0)
+        {   /* as the 2010 ncsched.cpp: the incoming thread's remaining timeslice into the local timer; none = off */
+        if (aNew->iTime > 0)
+            {
+            const TUint64 tv = (TUint64)aNew->iTime * SliceCounts();
+            __asm__ __volatile__("msr cntv_tval_el0, %0; msr cntv_ctl_el0, %1; isb"
+                : : "r"(tv > 0x7fffffffu ? 0x7fffffffu : tv), "r"(1UL));
+            }
+        else
+            __asm__ __volatile__("msr cntv_ctl_el0, %0; isb" : : "r"(0UL));
+        }
     if (aNew != aOld)
         {
         TUint64 now = NKern::Timestamp();

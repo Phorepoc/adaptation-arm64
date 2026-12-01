@@ -63,6 +63,7 @@ static const u8* fdt_find(const u8* fdt, const char* aNode, const char* aCompat,
 #define PHE_STR2(x) #x
 #define PHE_STR(x) PHE_STR2(x)
 #ifdef PHE_ABOOT_BOARD
+#define ARM64_AP_WATCH_MS 100		// CPU 1's watch tick (the board's BoardTickAp), see the tick model below
 #include PHE_STR(PHE_ABOOT_BOARD)
 #else
 #error "PHE_ABOOT_BOARD: the board layer names its board header (see the README)"
@@ -128,14 +129,37 @@ static const u8* fdt_find(const u8* fdt, const char* aNode, const char* aCompat,
 
 /* ---- GICv3 + the generic timer tick ---- */
 #define R32(b, o) (*(volatile u32*)((b) + (o)))
-#define TIMER_INTID 27
-static u64 gTval;
-static void timer_arm() { __asm__ __volatile__("msr cntv_tval_el0, %0; msr cntv_ctl_el0, %1; isb" : : "r"(gTval), "r"(1UL)); }
+/* The 2010 nkernsmp timer model (2026-12-01; until then every CPU's CNTV was a periodic 1 ms tick that also ended the
+ * running thread's timeslice -- 1 ms slices, and no CPU could sleep through an idle period):
+ *   CNTP (PPI 30) of CPU 0 = the system tick: NTimerQ, gTicks, the board's tick hooks; compare value on a fixed phase
+ *     (CVAL += reload, a 32-bit board's periodic tick on the generic timer), so tick suppression can move it and back.
+ *   CNTV (PPI 27) of every CPU = the 2010 per-CPU local timer: a one-shot timeslice timer, loaded with the incoming
+ *     thread's iTime by TSubScheduler::UpdateThreadTimes and read back by SaveTimesliceTimer (arm64s_ncsched.cpp).
+ *   CNTP of CPU 1 (BOARD_HAS_TICK_AP only) = a 100 ms watch tick for the board's CPU-0-stall reporter. */
+#define TIMESLICE_INTID 27
+#define SYSTICK_INTID 30
+static u64 gTval, gNextTick;
+static void systick_start()
+	{
+	u64 now; __asm__ __volatile__("isb; mrs %0, cntpct_el0" : "=r"(now));
+	gNextTick = now + gTval;
+	__asm__ __volatile__("msr cntp_cval_el0, %0; msr cntp_ctl_el0, %1; isb" : : "r"(gNextTick), "r"(1UL));
+	}
+static void systick_rearm()
+	{
+	gNextTick += gTval;
+	__asm__ __volatile__("msr cntp_cval_el0, %0; isb" : : "r"(gNextTick));
+	}
+static void watch_arm()
+	{
+	__asm__ __volatile__("msr cntp_tval_el0, %0; msr cntp_ctl_el0, %1; isb" : : "r"(gTval * ARM64_AP_WATCH_MS), "r"(1UL));
+	}
+static void slice_off() { __asm__ __volatile__("msr cntv_ctl_el0, %0; isb" : : "r"(0UL)); }
 #ifdef PHE_GICV2
 // GICv2 (GIC-400): the distributor + CPU interface at the board's addresses (BoardPlatform)
 static void gic_init_cpu(TInt)
 	{
-	R32(gicd, 0x100) = (1u << TIMER_INTID) | 0xffffu;			// GICD_ISENABLER0 (banked): SGI 0-15 + CNTV
+	R32(gicd, 0x100) = (1u << TIMESLICE_INTID) | (1u << SYSTICK_INTID) | 0xffffu;	// GICD_ISENABLER0 (banked): SGIs, CNTV, CNTP
 	for (int i = 0; i < 32; i++) *(volatile u8*)(gicd + 0x400 + i) = 0x80;
 	R32(gicc, 0x04) = 0xff;										// GICC_PMR
 	R32(gicc, 0x00) = 1;										// GICC_CTLR
@@ -154,7 +178,7 @@ static void gic_init_cpu(TInt cpu)
 	volatile u8* sgi = rd + 0x10000;
 	R32(sgi, 0x80) = 0xffffffffu;
 	for (int i = 0; i < 32; i++) *(volatile u8*)(sgi + 0x400 + i) = 0x80;
-	R32(sgi, 0x100) = (1u << TIMER_INTID) | 0xffffu;
+	R32(sgi, 0x100) = (1u << TIMESLICE_INTID) | (1u << SYSTICK_INTID) | 0xffffu;
 	u64 v;
 	__asm__ __volatile__("mrs %0, S3_0_C12_C12_5" : "=r"(v));
 	__asm__ __volatile__("msr S3_0_C12_C12_5, %0; isb" : : "r"(v | 1));
@@ -173,7 +197,8 @@ extern "C" void Arm64_StartTick(TInt aPeriodUs)
 	R32(gicd, 0x0) = (1 << 4) | (1 << 1) | 1;
 #endif
 	gic_init_cpu(0);
-	timer_arm();
+	slice_off();
+	systick_start();
 	kputs("[aboot] A::Init1: GICv3 + generic timer, tick "); kputdec((u64)aPeriodUs); kputs(" us\n");
 	// SoP64 rung S1 (docs: sop64.md): can EL0 run AArch32 code? ID_AA64PFR0_EL1.EL0 [3:0] = 1 AArch64 only, 2 also AArch32
 	u64 pfr0;
@@ -192,7 +217,14 @@ extern "C" void __phore_thread_unlock(void)
 	}
 // an application processor's tick (A::Init2AP, on that CPU once its subscheduler is live): its own generic timer
 extern "C" void generic_ipi_isr(TSubScheduler* aS);
-extern "C" void Arm64_StartTickAP() { timer_arm(); }
+extern "C" void Arm64_StartTickAP()
+	{	// an AP: no system tick; its timeslice timer starts off (the null thread does not timeslice)
+	slice_off();
+#ifdef BOARD_HAS_TICK_AP
+	if (SubScheduler().iCpuNum == 1)
+		watch_arm();
+#endif
+	}
 
 /* ---- device interrupts (GICv3 SPIs): the kernel's Interrupt class (ekern/kernel/assp.h). anId = the GIC INTID
  * (a board's device interrupts). SPIs are routed to CPU 0, group 1, priority 0x80. Added for
@@ -263,7 +295,10 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 	if (id >= 1020) return;
 	TSubScheduler& ss = SubScheduler();
 	++ss.iSSX.iIrqNestCount; ++ss.iSSX.iIrqCount;
-	if (id == TIMER_INTID) timer_arm();
+	if (id == TIMESLICE_INTID)
+		__asm__ __volatile__("msr cntv_ctl_el0, %0; isb" : : "r"(3UL));	// mask (stays enabled: TVAL readable)
+	else if (id == SYSTICK_INTID)	// (level-triggered: the next deadline before the EOI below)
+		{ if (ss.iCpuNum == 0) systick_rearm(); else watch_arm(); }
 	if (id >= 32 && id < 32 + KSpiCount)	// a device interrupt (SPI): its ISR, then EOI (level lines drop in the ISR)
 		{
 		SInterruptHandler& h = SpiHandlers[id - 32];
@@ -278,45 +313,51 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 		++ss.iSSX.iIpiCount;
 	else if (id == GENERIC_IPI_VECTOR)	// a cross-CPU call (TGenericIPI: DetachTiedEvents, the timer queue, memory
 		generic_ipi_isr(&ss);			// model TLB shootdowns...): run the queued handlers -- nkernsmp/nkern.cpp
-	else if (id == TIMER_INTID)
-		{
-		// every CPU has its own generic-timer tick (an AP's from A::Init2AP): each samples its own busy % and ends
-		// its current thread's timeslice; the timer queue, gTicks and the board's tick hooks (the trial watchdog and
-		// its stop, the SD log) run on CPU 0 only
-		static volatile u32 busyN[4], allN[4];
-		{
+	else if (id == TIMESLICE_INTID)
+		ss.iRescheduleNeededFlag = TRUE;	// the running thread's timeslice is over (2010 entry.h do_timeslice_irq; the
+											// reschedule's SaveTimesliceTimer reads the negative count -> iTime 0)
+	else if (id == SYSTICK_INTID && ss.iCpuNum != 0)
+		{	// CPU 1's watch tick (BOARD_HAS_TICK_AP): noticing that CPU 0's tick (the board's tick hooks) stopped
 		const TInt c = ss.iCpuNum & 3;
-		__atomic_add_fetch(&allN[c], 1, __ATOMIC_RELAXED);
-		// busy = a real thread other than the CPU's null thread (no current thread = asleep in the scheduler's
-		// select loop, A64_ReschedSelect's wfi: SelectNextThread leaves iCurrentThread NULL when nothing is ready)
-		if (ss.iCurrentThread && ss.iCurrentThread != ss.iInitialThread) __atomic_add_fetch(&busyN[c], 1, __ATOMIC_RELAXED);
-		// where a busy CPU spends its time: every 2 s of its own ticks, the interrupted pc / lr (the saved frame:
-		// x30 at [30], ELR at [31]) and the thread -- map pcs with the boot's "[aboot] ROM ... code" lines
-		static u32 spinN[4];
-		if (++spinN[c] % 2000 == 0 && ss.iCurrentThread && ss.iCurrentThread != ss.iInitialThread)
+		gTickPc[c] = aFrame[31]; gTickLr[c] = aFrame[30]; gTickThread[c] = (u64)ss.iCurrentThread;
+#ifdef BOARD_HAS_TICK_AP
+		BoardTickAp(ss);
+#endif
+		}
+	else if (id == SYSTICK_INTID)
+		{
+		// CPU 0's system tick: the timer queue, gTicks and the board's tick hooks (the trial watchdog and its stop,
+		// the SD log)
+		// where CPU 0 spends its time: every 2 s, the interrupted pc / lr (the saved frame: x30 at [30], ELR at [31])
+		// and the thread -- map pcs with the boot's "[aboot] ROM ... code" lines; and where it was at its last tick
+		// (a stuck CPU 0 is reported from these by CPU 1's watch tick, the board's BoardTickAp)
+		static u32 spinN;
+		if (++spinN % 2000 == 0 && ss.iCurrentThread && ss.iCurrentThread != ss.iInitialThread)
 			{
-			kputs("[spin] cpu "); kputdec((u64)c); kputs(" pc "); kputhex(aFrame[31]); kputs(" lr "); kputhex(aFrame[30]);
+			kputs("[spin] cpu 0 pc "); kputhex(aFrame[31]); kputs(" lr "); kputhex(aFrame[30]);
 			kputs(" nthread "); kputhex((u64)ss.iCurrentThread); kputs("\n");
 			}
-		// where each CPU was at its last tick: a CPU whose tick stops (stuck with interrupts masked) is reported from
-		// these by another CPU (the board's BoardTickAp)
-		gTickPc[c] = aFrame[31]; gTickLr[c] = aFrame[30]; gTickThread[c] = (u64)ss.iCurrentThread;
-		}
-#ifdef BOARD_HAS_TICK_AP
-		if (ss.iCpuNum != 0)
-			BoardTickAp(ss);	// the other CPUs' tick: e.g. noticing that CPU 0's tick (the board's tick hooks) stopped
-#endif
-		if (ss.iCpuNum == 0)
-		{
+		gTickPc[0] = aFrame[31]; gTickLr[0] = aFrame[30]; gTickThread[0] = (u64)ss.iCurrentThread;
 		TheTimerQ.Tick();
 		u64 t = ++gTicks;
 		BoardTickEarly(ss, t, aFrame);
 		{	// per-CPU busy %, every 5 s: the slot B image has no [mon] line -- a CPU spike seen on the phone during
 			// an app run gets a number
 		if ((t % 5000) == 0)
-			{
+			{	// each CPU's busy % over the last 5 s: 100 - its null thread's share of the time (the null thread is
+				// charged for the time a CPU sleeps, UpdateThreadTimes)
+			static u64 lastIdle[4], lastNow;
+			const u64 now = NKern::Timestamp();
 			kputs("[busy] cpu0..3 %:");
-			for (TInt i = 0; i < 4; i++) { kputs(" "); kputdec(allN[i] ? busyN[i] * 100u / allN[i] : 0); busyN[i] = allN[i] = 0; }
+			for (TInt i = 0; i < 4; i++)
+				{
+				NThreadBase* it = i < TheScheduler.iNumCpus ? TheSubSchedulers[i].iInitialThread : 0;
+				const u64 idle = it ? it->iTotalCpuTime.i64 : 0;
+				const u64 dt = now - lastNow, di = idle - lastIdle[i];
+				kputs(" "); kputdec(it && lastNow && dt ? (di >= dt ? 0 : 100 - di * 100 / dt) : 0);
+				lastIdle[i] = idle;
+				}
+			lastNow = now;
 			kputs("\n");
 			}
 		}
@@ -332,10 +373,6 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 				kputs("NULL THREAD + TICK PASS: EKA2 ekern idles in the null thread, 1 ms tick running\n");
 			}
 		BoardTickLate(t);
-		}
-		NThreadBase* cur = ss.iCurrentThread;
-		if (cur) cur->iTime = 0;
-		ss.iRescheduleNeededFlag = TRUE;
 		}
 	--ss.iSSX.iIrqNestCount;
 	if (ss.iKernLockCount == 0 && (ss.iRescheduleNeededFlag || ss.iDfcPendingFlag || ss.iExIDfcPendingFlag))
