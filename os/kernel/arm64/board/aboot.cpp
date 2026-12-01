@@ -46,9 +46,11 @@ extern "C" char _start[], _end[], vectors_el1[];
 /* ---- the board: PHE_ABOOT_BOARD names its header (-I its folder; the board layer provides it). It
    supplies kputc, BoardPrintEnter/Leave, Flush, EarlyFlush, BoardSafeReset, BoardStartTick, BoardTickEarly/Note/Late,
    BoardEarlyInit, BoardPlatform (RAM + GIC bases), KBoardMaps (its devices), BoardOnKernelTables, BoardEnterKernel;
-   optionally ap_main (BOARD_HAS_AP_MAIN) and BOARD_ROM_LIST_MAX. ---- */
+   optionally ap_main (BOARD_HAS_AP_MAIN), BoardTickAp(TSubScheduler&) (BOARD_HAS_TICK_AP: called from every tick of
+   CPUs 1..3) and BOARD_ROM_LIST_MAX. ---- */
 static volatile TUint64 gPrintLock;
 static volatile u64 gTicks;
+static volatile u64 gTickPc[4], gTickLr[4], gTickThread[4];	// each CPU's interrupted pc / lr / thread at its last tick
 static u64 gPdPhysDbg;
 static volatile u8 *gicd, *gicr, *gicc;
 typedef TUint64 TEntry;
@@ -296,7 +298,14 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 			kputs("[spin] cpu "); kputdec((u64)c); kputs(" pc "); kputhex(aFrame[31]); kputs(" lr "); kputhex(aFrame[30]);
 			kputs(" nthread "); kputhex((u64)ss.iCurrentThread); kputs("\n");
 			}
+		// where each CPU was at its last tick: a CPU whose tick stops (stuck with interrupts masked) is reported from
+		// these by another CPU (the board's BoardTickAp)
+		gTickPc[c] = aFrame[31]; gTickLr[c] = aFrame[30]; gTickThread[c] = (u64)ss.iCurrentThread;
 		}
+#ifdef BOARD_HAS_TICK_AP
+		if (ss.iCpuNum != 0)
+			BoardTickAp(ss);	// the other CPUs' tick: e.g. noticing that CPU 0's tick (the board's tick hooks) stopped
+#endif
 		if (ss.iCpuNum == 0)
 		{
 		TheTimerQ.Tick();

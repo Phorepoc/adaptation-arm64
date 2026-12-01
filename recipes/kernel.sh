@@ -137,11 +137,14 @@ done
 if [ -n "$BOARD_RENFILES" ]; then
   # a driver's own flags come FIRST: its -I directories win over the kernel's (a board's copy of <drivers/display.h>
   # -- 4 composition buffers, a TLinAddr buffer address -- over the 2010 one, as the 32-bit link_ekern.sh orders them)
+  # (every file is compiled, the failures counted at the end: one build shows all of them)
+  rm -f "$OBJ/b/.renfail"
   echo "$BOARD_RENFILES" | tr '|' '\n' | while IFS= read -r m; do
     [ -n "$m" ] || continue; p=${m%%:*}; r=${m#*:}
     $CXX $DEFS $r $INCS $MED $PRE -c "$p" -o "$OBJ/b/ren_$(basename "$p" .cpp)$(echo "$r" | cksum | cut -c1-6).o" 2>"$OBJ/b/ren_$(basename "$p").log" \
-      || { echo "FAIL $p"; exit 1; }
-  done || fails=$((fails+1))
+      || { echo "FAIL $p: $(grep -m1 'error:' "$OBJ/b/ren_$(basename "$p").log" | cut -c1-200)"; echo "$p" >> "$OBJ/b/.renfail"; }
+  done
+  [ -f "$OBJ/b/.renfail" ] && fails=$((fails+$(wc -l < "$OBJ/b/.renfail")))
 fi
 [ "$fails" = 0 ] || { echo "kernel.sh: $fails board files failed (logs in $OBJ/b)"; exit 1; }
 AS="${TC}gcc -mcpu=${MCPU:-cortex-a53} -mno-outline-atomics $BOARD_DEFS -c"
