@@ -173,6 +173,11 @@ extern "C" void Arm64_StartTick(TInt aPeriodUs)
 	gic_init_cpu(0);
 	timer_arm();
 	kputs("[aboot] A::Init1: GICv3 + generic timer, tick "); kputdec((u64)aPeriodUs); kputs(" us\n");
+	// SoP64 rung S1 (docs: sop64.md): can EL0 run AArch32 code? ID_AA64PFR0_EL1.EL0 [3:0] = 1 AArch64 only, 2 also AArch32
+	u64 pfr0;
+	__asm__ __volatile__("mrs %0, id_aa64pfr0_el1" : "=r"(pfr0));
+	kputs("[aboot] SoP64: EL0 "); kputs((pfr0 & 0xF) == 2 ? "AArch64 + AArch32" : "AArch64 only");
+	kputs(", ID_AA64PFR0_EL1 "); kputhex(pfr0); kputs("\n");
 	BoardStartTick();
 	}
 
