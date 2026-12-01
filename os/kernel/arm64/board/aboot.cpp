@@ -510,6 +510,9 @@ extern "C" void board_fpu_restore(NThreadBase* aT)
  * The bootstrap proper
  ******************************************************************************/
 static u64 BankBase, BankEnd, AllocNext;
+const TInt KMaxExtraBanks = 4;
+static u64 ExtraBase[KMaxExtraBanks], ExtraEnd[KMaxExtraBanks];
+static TInt ExtraBanks;
 static u64 AllocPages(TUint aCount)
 	{
 	u64 p = AllocNext;
@@ -666,6 +669,22 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 	BankEnd = ramTop & ~(u64)KChunkMask;	// the whole bank goes to the kernel (RAM above 4 GB, LP64-LP64)
 	AllocNext = BankBase;
 	Trace("RAM bank base", BankBase); Trace("RAM bank end", BankEnd);
+	// further RAM the board knows of (BOARD_HAS_EXTRA_RAM: BoardExtraRam fills [base, end) pairs, chunk-aligned here),
+	// as the x64 bootstrap's memory-map banks: a board whose first bank stops at a hole (a phone board's crumb page at
+	// 1.5 GB, 2026-12-01: 834 MB for the kernel on a 3 GB phone) hands the kernel the RAM above it
+	{
+#ifdef BOARD_HAS_EXTRA_RAM
+	u64 b[KMaxExtraBanks], e[KMaxExtraBanks];
+	const TInt n = BoardExtraRam(b, e, KMaxExtraBanks);
+	for (TInt i = 0; i < n && ExtraBanks < KMaxExtraBanks; ++i)
+		{
+		const u64 lo = (b[i] + KChunkMask) & ~(u64)KChunkMask, hi = e[i] & ~(u64)KChunkMask;
+		if (hi <= lo || lo < BankEnd) continue;
+		ExtraBase[ExtraBanks] = lo; ExtraEnd[ExtraBanks] = hi; ++ExtraBanks;
+		Trace("RAM bank (more) base", lo); Trace("RAM bank (more) end", hi);
+		}
+#endif
+	}
 
 	// ---- page directories: the kernel's (PageDirectory(KNumOsAsids)) + ASID 0's; PT0 self-maps the PT window
 	KernPdPhys = AllocPages(KPageDirectorySize >> KPageShift);
@@ -715,15 +734,23 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 
 	// ---- bank lists + the SPageInfo array (one page of 64-byte records per 64 RAM pages)
 	SRamBank* ram = (SRamBank*)PA2VA(superPhys + KRamTableOffset);
-	ram[0].iBase = BankBase; ram[0].iSize = BankEnd - BankBase;
+	ram[0].iBase = BankBase; ram[0].iSize = BankEnd - BankBase;	// then the further banks; {0,0} ends the list
+	for (TInt b = 0; b < ExtraBanks; ++b)
+		{ ram[1 + b].iBase = ExtraBase[b]; ram[1 + b].iSize = ExtraEnd[b] - ExtraBase[b]; }
 	SRomBank* rom = (SRomBank*)PA2VA(superPhys + KRomTableOffset);
 	rom[0].iBase = urPhys; rom[0].iSize = KUserRomSize; rom[0].iLinBase = KRomLinearBase;
 	const u64 mapPhys = AllocAndMap(KPageInfoMap, KPageSize, KPermKernel);
 	const TUint blockShift = 24 - KPageInfoShift;
-	u64 first = BankBase >> blockShift, last = (BankEnd - 1) >> blockShift;
-	for (u64 n = first; n <= last; ++n)
-		((TUint8*)PA2VA(mapPhys))[n >> 3] |= (TUint8)(1u << (n & 7));
-	AllocAndMap(KPageInfoLinearBase + (first << KPageShift), (last - first + 1) << KPageShift, KPermKernel);
+	for (TInt b = -1; b < ExtraBanks; ++b)
+		{
+		const u64 lo = b < 0 ? BankBase : ExtraBase[b], hi = b < 0 ? BankEnd : ExtraEnd[b];
+		const u64 first = lo >> blockShift, last = (hi - 1) >> blockShift;
+		if (KPageInfoLinearBase + ((last + 1) << KPageShift) > KPageInfoLinearEnd || (last >> 3) >= KPageSize)
+			Die("RAM beyond the page-info window");
+		for (u64 n = first; n <= last; ++n)
+			((TUint8*)PA2VA(mapPhys))[n >> 3] |= (TUint8)(1u << (n & 7));
+		AllocAndMap(KPageInfoLinearBase + (first << KPageShift), (last - first + 1) << KPageShift, KPermKernel);
+		}
 
 	// ---- the ROM header + records (ROM format v64: TLinAddr fields are 64-bit, e32rom.h + LP64)
 	TRomHeader& rh = *(TRomHeader*)RomArea;
@@ -902,6 +929,7 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 	SSuperPageBase& sp = *(SSuperPageBase*)PA2VA(superPhys);
 	sp.iTotalRomSize = (TInt)KUserRomSize;
 	sp.iTotalRamSize = BankEnd - BankBase;
+	for (TInt b = 0; b < ExtraBanks; ++b) sp.iTotalRamSize += ExtraEnd[b] - ExtraBase[b];
 	sp.iPageDir = KPageDirectoryBase + ((TLinAddr)KNumOsAsids << KPageDirectoryShift);
 	sp.iRamBootData = KSuperPageLinAddr + KRamTableOffset;
 	sp.iRomBootData = KSuperPageLinAddr + KRomTableOffset;
