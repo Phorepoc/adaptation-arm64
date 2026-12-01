@@ -138,17 +138,19 @@ static const u8* fdt_find(const u8* fdt, const char* aNode, const char* aCompat,
  *   CNTP of CPU 1 (BOARD_HAS_TICK_AP only) = a 100 ms watch tick for the board's CPU-0-stall reporter. */
 #define TIMESLICE_INTID 27
 #define SYSTICK_INTID 30
-static u64 gTval, gNextTick;
+static u64 gTval;
+extern "C" { TUint32 TheTickReload; }	// CNTFRQ / 1000: the system tick's compare increment (a board's tick suppression)
 static void systick_start()
 	{
 	u64 now; __asm__ __volatile__("isb; mrs %0, cntpct_el0" : "=r"(now));
-	gNextTick = now + gTval;
-	__asm__ __volatile__("msr cntp_cval_el0, %0; msr cntp_ctl_el0, %1; isb" : : "r"(gNextTick), "r"(1UL));
+	__asm__ __volatile__("msr cntp_cval_el0, %0; msr cntp_ctl_el0, %1; isb" : : "r"(now + gTval), "r"(1UL));
 	}
+// from the compare value itself, never a copy: a board's tick suppression moves CVAL over idle ticks and puts it back
+// on the phase
 static void systick_rearm()
 	{
-	gNextTick += gTval;
-	__asm__ __volatile__("msr cntp_cval_el0, %0; isb" : : "r"(gNextTick));
+	u64 cval; __asm__ __volatile__("mrs %0, cntp_cval_el0" : "=r"(cval));
+	__asm__ __volatile__("msr cntp_cval_el0, %0; isb" : : "r"(cval + gTval));
 	}
 static void watch_arm()
 	{
@@ -191,6 +193,7 @@ extern "C" void Arm64_StartTick(TInt aPeriodUs)
 	{
 	u64 frq; __asm__ __volatile__("mrs %0, cntfrq_el0" : "=r"(frq));
 	gTval = frq * (u64)aPeriodUs / 1000000u;
+	TheTickReload = (TUint32)gTval;
 #ifdef PHE_GICV2
 	R32(gicd, 0x0) = 1;
 #else
