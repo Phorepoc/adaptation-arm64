@@ -297,6 +297,7 @@ EXPORT_C TInt Interrupt::SetPriority(TInt anId, TInt aPriority)
 	return KErrNone;
 	}
 
+static volatile u32 gIrqById[256];	// interrupts taken per id since boot (all cores)
 extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved frame: x30 at [30], ELR at [31])
 	{
 	u64 iar;
@@ -312,6 +313,7 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 	if (id >= 1020) return;
 	TSubScheduler& ss = SubScheduler();
 	++ss.iSSX.iIrqNestCount; ++ss.iSSX.iIrqCount;
+	if (id < 256) __atomic_add_fetch(&gIrqById[id], 1, __ATOMIC_RELAXED);	// the [busy] line's top interrupts
 	if (id == TIMESLICE_INTID)
 		__asm__ __volatile__("msr cntv_ctl_el0, %0; isb" : : "r"(3UL));	// mask (stays enabled: TVAL readable)
 	else if (id == SYSTICK_INTID)	// (level-triggered: the next deadline before the EOI below)
@@ -381,6 +383,26 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 				lastIdle[i] = idle;
 				}
 			lastNow = now;
+			{	// interrupts and reschedule IPIs per core over the same 5 s, and the 4 busiest interrupt ids
+			static u64 lastIrq[4], lastIpi[4]; static u32 lastId[256];
+			kputs(" irq/ipi");
+			for (TInt i = 0; i < 4 && i < TheScheduler.iNumCpus; i++)
+				{
+				TSubScheduler& s2 = TheSubSchedulers[i];
+				kputs(" "); kputdec(s2.iSSX.iIrqCount - lastIrq[i]); kputs("/"); kputdec(s2.iSSX.iIpiCount - lastIpi[i]);
+				lastIrq[i] = s2.iSSX.iIrqCount; lastIpi[i] = s2.iSSX.iIpiCount;
+				}
+			u32 d[256];
+			for (TInt k = 0; k < 256; k++) { d[k] = gIrqById[k] - lastId[k]; lastId[k] += d[k]; }
+			kputs(" top");
+			for (TInt n = 0; n < 4; n++)
+				{
+				TInt best = -1;
+				for (TInt k = 0; k < 256; k++) if (d[k] && (best < 0 || d[k] > d[best])) best = k;
+				if (best < 0) break;
+				kputs(" "); kputdec(best); kputs("="); kputdec(d[best]); d[best] = 0;
+				}
+			}
 			kputs("\n");
 			}
 		}
