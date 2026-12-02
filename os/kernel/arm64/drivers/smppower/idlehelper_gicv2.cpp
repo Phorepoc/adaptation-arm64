@@ -24,6 +24,7 @@ static inline void Dsb() { __asm__ __volatile__("dsb sy" : : : "memory"); }
 static inline void Sev() { __asm__ __volatile__("sev" : : : "memory"); }
 static inline void Wfe() { __asm__ __volatile__("wfe" : : : "memory"); }
 #define GIC32(base, off) (*(volatile TUint32*)((base) + (off)))
+extern "C" { TUint32 TheIdleForeignAcks; }	// interrupts ClearIdleIPI put back (the board's idle report)
 
 TBool TIdleSupport::SetLocalAndCheckSetGlobalIdle(TUint32 aCpuMask)
 	{
@@ -114,9 +115,26 @@ TInt TIdleSupport::DoClearIdleIPI()
 void TIdleSupport::ClearIdleIPI()
 #endif
 	{
+	// As idlehelper.cia, ONE change: the acknowledge takes the highest-priority pending interrupt, and that is not
+	// always the idle IPI (a core woken by another interrupt reaches here before the idle IPI is pending at its CPU
+	// interface). On GICv2 an acknowledged SGI is consumed: a reschedule or cross-CPU call (TGenericIPI) IPI taken
+	// here was lost, and a sender waiting for its call with interrupts masked starves the tick. So an interrupt that
+	// is not the idle IPI is put back pending (GICD_SPENDSGIR from its source CPU, or GICD_ISPENDR) before its EOI;
+	// the normal interrupt entry takes it once this core leaves the idle handler. A late idle IPI is ignored there.
 	Dsb();
 	const TUint32 iar = GIC32(iBaseIntIfAddress, 0x0C);		// GICC_IAR
-	GIC32(iBaseIntIfAddress, 0x10) = iar;					// GICC_EOIR
+	const TUint32 id = iar & 0x3FF;
+	if (id != IDLE_WAKEUP_IPI_VECTOR && id < 1020)
+		{
+		if (id < 16)
+			*(volatile TUint8*)(iGlobalIntDistAddress + 0xF20 + id) = (TUint8)(1u << ((iar >> 10) & 7));	// SPENDSGIR
+		else
+			GIC32(iGlobalIntDistAddress, 0x200 + (id >> 5) * 4) = 1u << (id & 31);	// GICD_ISPENDR
+		Dsb();
+		__atomic_add_fetch(&TheIdleForeignAcks, 1, __ATOMIC_RELAXED);
+		}
+	if (id < 1020)
+		GIC32(iBaseIntIfAddress, 0x10) = iar;				// GICC_EOIR
 #ifdef _DEBUG
 	return (TInt)iar;
 #endif
