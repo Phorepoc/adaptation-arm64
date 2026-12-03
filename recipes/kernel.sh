@@ -77,7 +77,7 @@ if [ -n "$BOARD" ]; then
 fi
 CXX="${TC}g++ -mcpu=${MCPU:-cortex-a53} -mno-outline-atomics -ffreestanding -fno-pic -fno-stack-protector -nostdinc -std=gnu++03 \
      -fno-exceptions -fno-rtti -fno-lifetime-dse -fno-strict-aliasing -fno-delete-null-pointer-checks \
-     -w -mgeneral-regs-only -O2 -mcmodel=large"
+     -w -mgeneral-regs-only -O2 -mcmodel=small"
 DEFS="-D__CPU_ARM64 -D__GCC32__ -D__EPOC32__ -D__SYMBIAN32__ -D__KERNEL_MODE__ -D__IN_KERNEL__ -D_UNICODE \
       -D__SMP__ -DMONITOR_THREAD_CPU_TIME -D__MEMMODEL_FLEXIBLE__ -DMM_FLEXIBLE"
 [ -z "$BOARD_HEADER" ] || DEFS="$DEFS -DPHE_ABOOT_BOARD=$(basename "$BOARD_HEADER") -I$(dirname "$BOARD_HEADER") $BOARD_DEFS"
