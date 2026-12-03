@@ -202,6 +202,12 @@ TBool TSubScheduler::Detached()
  * __ASSERT_SYSTEM_LOCK) once keyboard input loaded the window server (X4.19). */
 extern "C" NThread* NCurrentThreadL()
     {
+    // interrupts already masked (every exec handler, the scheduler, IRQ paths): no migration can happen, and the two
+    // DAIF writes cost more than the read itself (every User::Heap / TheCurrentThread paid them)
+    TUint64 daif;
+    __asm__ __volatile__("mrs %0, daif" : "=r"(daif));
+    if (daif & 0x80)
+        return SubScheduler().iCurrentThread;
     TInt irq = NKern::DisableAllInterrupts();
     NThread* t = SubScheduler().iCurrentThread;
     NKern::RestoreInterrupts(irq);
