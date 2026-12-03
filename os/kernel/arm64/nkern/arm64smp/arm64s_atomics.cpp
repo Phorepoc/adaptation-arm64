@@ -35,53 +35,57 @@
 
 extern "C" {
 
-/* ---- generate the four ordering aliases of one body ------------------------ */
+/* ---- the four orderings of one body ------------------------------------------
+ * Each suffix gets its own memory order, as EKA2's ARM atomics do: _rlx no barrier, _acq acquire, _rel release,
+ * _ord sequentially consistent. (All four at SEQ_CST -- the x86 port's choice, free on a TSO machine -- made every
+ * relaxed scheduler/lock access an LDAR/STLR or a fully ordered RMW here.) MO = the order; MOF = a compare-exchange's
+ * failure order, never stronger than allowed. Both are constant expressions, so the builtins stay inline. */
 #define ALIAS4(ret, name, args, call) \
-    EXPORT_C ret name##_rlx##args { call } \
-    EXPORT_C ret name##_acq##args { call } \
-    EXPORT_C ret name##_rel##args { call } \
-    EXPORT_C ret name##_ord##args { call }
+    EXPORT_C ret name##_rlx##args { const int MO = __ATOMIC_RELAXED, MOF = __ATOMIC_RELAXED; call } \
+    EXPORT_C ret name##_acq##args { const int MO = __ATOMIC_ACQUIRE, MOF = __ATOMIC_ACQUIRE; call } \
+    EXPORT_C ret name##_rel##args { const int MO = __ATOMIC_RELEASE, MOF = __ATOMIC_RELAXED; call } \
+    EXPORT_C ret name##_ord##args { const int MO = __ATOMIC_SEQ_CST, MOF = __ATOMIC_SEQ_CST; call }
 
-/* load: acquire read.  store: write, return v.  (only the documented suffixes
- * exist for load/store, so these are written out individually.) */
+/* load: acquire read.  store_rel: release write; store_ord: sequentially consistent; return v.  (only the documented
+ * suffixes exist for load/store, so these are written out individually.) */
 #define LOADSTORE(bits, T, PT) \
     EXPORT_C T __e32_atomic_load_acq##bits(const volatile TAny* a) \
-        { return __atomic_load_n((const volatile T*)a, __ATOMIC_SEQ_CST); } \
+        { return __atomic_load_n((const volatile T*)a, __ATOMIC_ACQUIRE); } \
     EXPORT_C T __e32_atomic_store_rel##bits(volatile TAny* a, T v) \
-        { __atomic_store_n(PT(a), v, __ATOMIC_SEQ_CST); return v; } \
+        { __atomic_store_n(PT(a), v, __ATOMIC_RELEASE); return v; } \
     EXPORT_C T __e32_atomic_store_ord##bits(volatile TAny* a, T v) \
         { __atomic_store_n(PT(a), v, __ATOMIC_SEQ_CST); return v; }
 
 /* swp: write v, return original */
 #define SWP(bits, T, PT) \
     ALIAS4(T, __e32_atomic_swp, bits(volatile TAny* a, T v), \
-        return __atomic_exchange_n(PT(a), v, __ATOMIC_SEQ_CST);)
+        return __atomic_exchange_n(PT(a), v, MO);)
 
 /* cas: if (*a==*q) {*a=v; return TRUE;} else {*q=*a; return FALSE;} */
 #define CAS(bits, T, PT) \
     ALIAS4(TBool, __e32_atomic_cas, bits(volatile TAny* a, T* q, T v), \
         return __atomic_compare_exchange_n(PT(a), q, v, 0, \
-                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? TRUE : FALSE;)
+                    MO, MOF) ? TRUE : FALSE;)
 
 /* add / and / ior: RMW, return original */
 #define RMW(op, builtin, bits, T, PT) \
     ALIAS4(T, __e32_atomic_##op, bits(volatile TAny* a, T v), \
-        return builtin(PT(a), v, __ATOMIC_SEQ_CST);)
+        return builtin(PT(a), v, MO);)
 
 /* axo: *a = (*a & u) ^ v; return original */
 #define AXO(bits, T, PT) \
     ALIAS4(T, __e32_atomic_axo, bits(volatile TAny* a, T u, T v), \
-        volatile T* p = PT(a); T o = __atomic_load_n(p, __ATOMIC_SEQ_CST); \
+        volatile T* p = PT(a); T o = __atomic_load_n(p, __ATOMIC_RELAXED); \
         while (!__atomic_compare_exchange_n(p, &o, (T)((o & u) ^ v), 0, \
-                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {} \
+                    MO, __ATOMIC_RELAXED)) {} \
         return o;)
 
 /* tau: if (*a>=t) *a+=u else *a+=v; return original  (unsigned compare) */
 #define TAU(bits, T, PT) \
     ALIAS4(T, __e32_atomic_tau, bits(volatile TAny* a, T t, T u, T v), \
-        volatile T* p = PT(a); T o = __atomic_load_n(p, __ATOMIC_SEQ_CST); \
+        volatile T* p = PT(a); T o = __atomic_load_n(p, __ATOMIC_RELAXED); \
         while (!__atomic_compare_exchange_n(p, &o, (T)(o + (o >= t ? u : v)), 0, \
-                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {} \
+                    MO, __ATOMIC_RELAXED)) {} \
         return o;)
 
 /* tas: the SIGNED twin of tau -- same operation, signed compare, signed argument
@@ -89,10 +93,10 @@ extern "C" {
  * unsigned pointer type so the compare_exchange is width-exact either way. */
 #define TAS(bits, T, S, PT) \
     ALIAS4(S, __e32_atomic_tas, bits(volatile TAny* a, S t, S u, S v), \
-        volatile T* p = PT(a); T o = __atomic_load_n(p, __ATOMIC_SEQ_CST); \
+        volatile T* p = PT(a); T o = __atomic_load_n(p, __ATOMIC_RELAXED); \
         while (!__atomic_compare_exchange_n(p, &o, \
                     (T)((S)o + ((S)o >= t ? u : v)), 0, \
-                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {} \
+                    MO, __ATOMIC_RELAXED)) {} \
         return (S)o;)
 
 #define ALLOPS(bits, T, S, PT) \
