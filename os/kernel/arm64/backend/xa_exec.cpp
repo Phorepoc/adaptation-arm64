@@ -572,6 +572,17 @@ void Arm64_EnterUser(DThread* aT, SThreadCreateInfo& aInfo)
 	// fill the user stack with 0x29 (stack-usage measurement), then copy the creation info to its top
 	TUint8* top = (TUint8*)(aT->iUserStackRunAddress + aT->iUserStackSize);
 	memset((TAny*)aT->iUserStackRunAddress, 0x29, aT->iUserStackSize & ~0xF);
+	TUint64 tls = 0;
+#ifdef __USERSIDE_THREAD_DATA__
+	// kernel/arm/ckernel.cia: TLocalThreadData at the very top of the user stack, zeroed, with the thread id; TPIDR_EL0
+	// (the ARM build's TPIDRURW) points at it, so euser's LocalThreadData() is one mrs. TLocalThreadData::Close
+	// (sthread.cpp) finds it at the same place by KThreadFlagLocalThreadDataValid.
+	top -= KLocalThreadDataSize;
+	memset(top, 0, KLocalThreadDataSize);
+	((TLocalThreadData*)top)->iThreadId = aT->iId;
+	aT->iFlags |= KThreadFlagLocalThreadDataValid;
+	tls = (TUint64)top;
+#endif
 	TUint8* usp = (TUint8*)((TLinAddr)(top - aInfo.iTotalSize) & ~(TLinAddr)0xF);
 	memcpy(usp, &aInfo, aInfo.iTotalSize);
 	DProcess* p = aT->iOwningProcess;
@@ -585,13 +596,14 @@ void Arm64_EnterUser(DThread* aT, SThreadCreateInfo& aInfo)
 	register TUint64 rUsp asm("x20") = (TUint64)usp;
 	register TUint64 rPc asm("x21") = pc;
 	register TUint64 rWhy asm("x22") = first ? 0 : 1;
+	register TUint64 rTls asm("x23") = tls;
 	__asm__ __volatile__(
 		"msr daifset, #2\n\t"
 		"mov sp, x19\n\t"
 		"msr sp_el0, x20\n\t"
 		"msr elr_el1, x21\n\t"
 		"msr spsr_el1, xzr\n\t"
-		"msr tpidr_el0, xzr\n\t"
+		"msr tpidr_el0, x23\n\t"
 		"mov x0, x22\n\t"
 		"mov x1, x20\n\t"
 		"mov x2, xzr\n\t mov x3, xzr\n\t mov x4, xzr\n\t mov x5, xzr\n\t mov x6, xzr\n\t mov x7, xzr\n\t"
@@ -600,7 +612,7 @@ void Arm64_EnterUser(DThread* aT, SThreadCreateInfo& aInfo)
 		"mov x20, xzr\n\t mov x21, xzr\n\t mov x22, xzr\n\t mov x23, xzr\n\t mov x24, xzr\n\t mov x25, xzr\n\t"
 		"mov x26, xzr\n\t mov x27, xzr\n\t mov x28, xzr\n\t mov x29, xzr\n\t mov x30, xzr\n\t"
 		"eret"
-		: : "r"(rKsp), "r"(rUsp), "r"(rPc), "r"(rWhy) : "memory");
+		: : "r"(rKsp), "r"(rUsp), "r"(rPc), "r"(rWhy), "r"(rTls) : "memory");
 	__builtin_unreachable();
 	}
 
