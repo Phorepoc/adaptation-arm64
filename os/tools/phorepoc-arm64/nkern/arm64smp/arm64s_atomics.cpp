@@ -45,7 +45,18 @@ extern "C" {
     EXPORT_C ret name##_rlx##args { const int MO = __ATOMIC_RELAXED, MOF = __ATOMIC_RELAXED; call } \
     EXPORT_C ret name##_acq##args { const int MO = __ATOMIC_ACQUIRE, MOF = __ATOMIC_ACQUIRE; call } \
     EXPORT_C ret name##_rel##args { const int MO = __ATOMIC_RELEASE, MOF = __ATOMIC_RELAXED; call } \
-    EXPORT_C ret name##_ord##args { const int MO = __ATOMIC_SEQ_CST, MOF = __ATOMIC_SEQ_CST; call }
+    EXPORT_C ret name##_ord##args { PheOrdFence f; const int MO = __ATOMIC_RELAXED, MOF = __ATOMIC_RELAXED; call }
+
+/* _ord is a FULL barrier in EKA2 (common/arm atomics: DMB, the exclusive loop, DMB): every access before it is
+ * observed before every access after it, plain ones included. GCC's SEQ_CST read-modify-write on ARMv8.0
+ * (LDAXR/STLXR) is only acquire+release, which lets a later load pass the store (StoreLoad). So the _ord bodies run
+ * relaxed between two DMB ISH: the constructor fences before the RMW, the destructor after it (after the return value
+ * is computed). */
+struct PheOrdFence
+    {
+    PheOrdFence()  { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
+    ~PheOrdFence() { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
+    };
 
 /* load: acquire read.  store_rel: release write; store_ord: sequentially consistent; return v.  (only the documented
  * suffixes exist for load/store, so these are written out individually.) */
