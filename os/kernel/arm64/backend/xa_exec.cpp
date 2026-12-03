@@ -453,8 +453,12 @@ extern "C" void Lp64DumpUserCaller()
 		}
 	}
 
+// DIAG (slow-exec timing): generic-timer ticks (24 MHz) summed per phase on CPU-local slots, printed per 100000
+static TUint64 DiagT[KMaxCpus][4];
+static inline TUint64 DiagNow() { TUint64 v; __asm__ __volatile__("isb; mrs %0, cntvct_el0" : "=r"(v)); return v; }
 extern "C" void el0_sync(SA64UserFrame* aF)
 	{
+	const TUint64 dT0 = DiagNow();
 	const TInt c = NKern::CurrentCpu(); LastEl0FrameC[c] = aF; LastEl0ThreadC[c] = NKern::CurrentThread(); LastEl0PcC[c] = aF->iElr; LastEl0LrC[c] = aF->iX[30];
 	TUint64 esr; __asm__ __volatile__("mrs %0, esr_el1" : "=r"(esr));
 	const TUint ec = (TUint)(esr >> 26) & 0x3f;
@@ -484,6 +488,7 @@ extern "C" void el0_sync(SA64UserFrame* aF)
 		return;
 		}
 	const TUint32 i = n & 0x7fffffffu;
+	const TUint64 dT1 = DiagNow();
 	TUint32 flags = 0;
 	TA64Exec f = (TA64Exec)EpocSlowExecTable[1];				// the invalid-exec handler
 	if (i < (TUint32)EpocSlowExecTable[0])
@@ -554,11 +559,23 @@ extern "C" void el0_sync(SA64UserFrame* aF)
 		NKern::LockSystem();
 	if (flags & KExecFlagPreprocess)
 		Arm64Preprocess(a, flags);			// with the system lock held (EF_P always comes with EF_C)
+	const TUint64 dT2 = DiagNow();
 	TUintPtr r = (*f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+	const TUint64 dT3 = DiagNow();
 	if (flags & KExecFlagRelease)
 		NKern::UnlockSystem();
 	__asm__ __volatile__("msr daifset, #2" : : : "memory");
 	aF->iX[0] = r;
+	{
+	TUint64* d = DiagT[NKern::CurrentCpu()];
+	d[0] += dT1 - dT0; d[1] += dT2 - dT1; d[2] += dT3 - dT2;
+	if (++d[3] == 100000)
+		{
+		Kern::Printf("PH: [sexec-diag] per 100k slow execs, ticks x1000/call: entry %u lock+pre %u handler %u",
+			(TUint)(d[0] * 1000 / 100000), (TUint)(d[1] * 1000 / 100000), (TUint)(d[2] * 1000 / 100000));
+		d[0] = d[1] = d[2] = d[3] = 0;
+		}
+	}
 	}
 
 /******************************************************************************
