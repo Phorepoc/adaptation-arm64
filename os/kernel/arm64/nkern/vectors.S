@@ -139,6 +139,11 @@ sync_el1h:
  * Provenance: basis: Arm ARM the LP64 layout.10 (exception entry from a lower EL, SP_EL0, ESR EC 0x15 = SVC64). derived: Phorepoc's. */
     .macro  SAVE_EL0
     sub     sp, sp, #288
+    SAVE_EL0_REGS
+    .endm
+
+    /* the frame's contents, into a frame already reserved */
+    .macro  SAVE_EL0_REGS
     stp     x0, x1, [sp, #0]
     stp     x2, x3, [sp, #16]
     stp     x4, x5, [sp, #32]
@@ -191,8 +196,42 @@ el0_return:
     add     sp, sp, #288
     eret
 
+/* A fast exec (svc, w8 bit 31 clear, not 0 = WaitForAnyRequest) runs with interrupts off and never blocks, and the
+ * user stub is an ordinary call in a translation unit of its own (core toolchain/arm64/exec_stubs.cpp), so its caller
+ * already treats x0-x18 as clobbered and x19-x28 are kept by the C handler. Only x18, x29 and x30 are saved and
+ * ELR/SPSR/SP_EL0/TPIDR_EL0 stay in their registers: the full 288-byte frame cost every User::Heap / FastCounter
+ * call. When request completions are queued, the full frame is written after the call (x1-x17 are dead by the call
+ * contract) and the normal return runs them. Everything else (slow execs, WaitForAnyRequest, the FP trap, faults)
+ * takes the full frame as before. */
 sync_el0:
-    SAVE_EL0
+    sub     sp, sp, #288
+    stp     x16, x17, [sp, #128]
+    mrs     x16, esr_el1
+    ubfx    x16, x16, #26, #6
+    cmp     x16, #0x15
+    b.ne    2f
+    tbnz    w8, #31, 2f
+    cbz     w8, 2f
+    str     x18, [sp, #144]
+    stp     x29, x30, [sp, #224]
+    mov     w4, w8
+    bl      el0_fast_exec
+    str     x0, [sp, #0]
+    bl      el0_callbacks_pending
+    cbnz    x0, 3f
+    ldr     x0, [sp, #0]
+    ldr     x18, [sp, #144]
+    ldp     x29, x30, [sp, #224]
+    add     sp, sp, #288
+    eret
+3:  ldr     x0, [sp, #0]
+    ldr     x18, [sp, #144]
+    ldp     x29, x30, [sp, #224]
+    SAVE_EL0_REGS
+    bl      el0_user_callbacks
+    b       el0_return
+2:  ldp     x16, x17, [sp, #128]
+    SAVE_EL0_REGS
     mov     x0, sp
     bl      el0_sync
     bl      el0_user_callbacks          /* queued TUserModeCallbacks (request completions) before EL0 */
