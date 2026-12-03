@@ -1132,3 +1132,13 @@ TInt NKern::BootAP(volatile SAPBootInfo* aInfo)
 	kputs("[smp] BootAP: cpu "); kputdec((u64)cpu); kputs(" is up on the kernel tables\n");
 	return KErrNone;
 	}
+
+// a CPU that does not take a reschedule IPI (send_resched_ipi_and_wait waits for it with a thread lock held): where it
+// was at its last tick -- with interrupts masked its own tick no longer comes, so this is the last place it took one
+extern "C" void aboot_report_stuck_cpu(TInt aCpu, u64 aThread)
+	{
+	const TInt c = aCpu & 3;
+	kputs("[ipiwait] cpu "); kputdec((u64)c); kputs(" takes no resched IPI; thread "); kputhex(aThread);
+	kputs(" last tick pc "); kputhex(gTickPc[c]); kputs(" lr "); kputhex(gTickLr[c]); kputs(" thread "); kputhex(gTickThread[c]);
+	kputs("\n");
+	}

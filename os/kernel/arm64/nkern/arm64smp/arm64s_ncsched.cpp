@@ -119,6 +119,8 @@ extern "C" void send_resched_ipis(TUint32 aMask)
             send_resched_ipi(i);
     }
 
+extern "C" void aboot_report_stuck_cpu(TInt aCpu, TUint64 aThread);
+
 extern "C" void send_resched_ipi_and_wait(TInt aCpu)
     {
     TSubScheduler& ss = TheSubSchedulers[aCpu];
@@ -128,8 +130,22 @@ extern "C" void send_resched_ipi_and_wait(TInt aCpu)
     __sync_synchronize();
     send_ipi(ss.iSSX.iCpuId, RESCHED_IPI_VECTOR);
     __sync_synchronize();
+    TUint64 t0, t;
+    __asm__ __volatile__("mrs %0, cntvct_el0" : "=r"(t0));
+    TBool told = EFalse;
     while (!ss.iRescheduleNeededFlag || (irqn < 0 && irqc == irqc0))
+        {
         __asm__ __volatile__("yield");
+        if (!told)
+            {   /* diag: the target has not taken the IPI for 50 ms (the 24 MHz counter): say once where it was */
+            __asm__ __volatile__("mrs %0, cntvct_el0" : "=r"(t));
+            if (t - t0 > 1200000)
+                {
+                told = ETrue;
+                aboot_report_stuck_cpu(aCpu, (TUint64)ss.iCurrentThread);
+                }
+            }
+        }
     __sync_synchronize();
     }
 
