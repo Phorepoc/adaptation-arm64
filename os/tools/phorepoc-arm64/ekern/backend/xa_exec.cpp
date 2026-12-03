@@ -348,6 +348,18 @@ static void Arm64Preprocess(TUintPtr* aArgs, TUint32 aFlags)
 // run_user_mode_callbacks: the TClientRequest completions -- Kern::QueueRequestComplete signals the thread and
 // queues the callback that writes the TRequestStatus; without this a completed request stays KRequestPending).
 // Entered and left with interrupts off; runs the callbacks in a critical section with interrupts on.
+// vectors.S sync_el0's lean fast-exec path (n != 0, interrupts off): the handler, and whether completions are queued
+extern "C" TUintPtr el0_fast_exec(TUintPtr a0, TUintPtr a1, TUintPtr a2, TUintPtr a3, TUint32 n)
+	{
+	TA64Exec f = (n < (TUint32)EpocFastExecTable[0]) ? (TA64Exec)EpocFastExecTable[n] : (TA64Exec)&InvalidFastExec;
+	return (*f)(a0, a1, a2, a3, 0, 0, 0, 0);
+	}
+
+extern "C" TBool el0_callbacks_pending()
+	{
+	return (TLinAddr)NKern::CurrentThread()->iUserModeCallbacks >= 4;	// el0_user_callbacks' test
+	}
+
 extern "C" void el0_user_callbacks()
 	{
 	NThreadBase* t = NKern::CurrentThread();
