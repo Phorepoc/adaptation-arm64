@@ -668,11 +668,4 @@ EXPORT_C TInt Kern::HalFunction(TInt aGroup, TInt aFunction, TAny* a1, TAny* a2,
 	{
 	return ExecHandler::HalFunction(aGroup | (aDeviceNumber << 16), aFunction, a1, a2);
 	}
-// DMA cache maintenance (kernel/arm/cache.cpp's API). a generic arm64 board's devices are cache-coherent and the only DMA user
-// so far (locmedia's DDmaHelper) has no DMA-capable media yet: a full barrier. TODO: DC CVAC / IVAC by line on
-// non-coherent hardware.
-EXPORT_C void Cache::SyncMemoryBeforeDmaWrite(TLinAddr, TUint, TUint32) { __asm__ __volatile__("dsb sy" ::: "memory"); }
-EXPORT_C void Cache::SyncMemoryBeforeDmaRead(TLinAddr, TUint) { __asm__ __volatile__("dsb sy" ::: "memory"); }
-EXPORT_C void Cache::SyncMemoryBeforeDmaRead(TLinAddr, TUint, TUint32) { __asm__ __volatile__("dsb sy" ::: "memory"); }
-EXPORT_C void Cache::SyncMemoryAfterDmaRead(TLinAddr, TUint) { __asm__ __volatile__("dsb sy" ::: "memory"); }
-EXPORT_C void Cache::SyncMemoryAfterDmaRead(TLinAddr, TUint, TUint32) { __asm__ __volatile__("dsb sy" ::: "memory"); }
+// DMA cache maintenance (kernel/arm/cache.cpp's API): xa_mmu.cpp, by cache line.

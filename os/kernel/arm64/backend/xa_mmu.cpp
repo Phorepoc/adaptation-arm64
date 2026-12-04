@@ -68,6 +68,15 @@ TUint32 InternalCache::TypeToCachingAttributes(TMemoryType aType)
 
 EXPORT_C void Cache::IMB_Range(TLinAddr aBase, TUint aSize) { CacheMaintenance::CodeChanged(aBase, aSize); }
 EXPORT_C void Cache::SyncMemoryBeforeDmaWrite(TLinAddr aBase, TUint aSize) { A64_DC_RANGE("cvac", aBase, aSize); }
+// The device reads the memory: clean. The device writes it: clean + invalidate before (no dirty line may land on the
+// device's data later, and a partly covered line keeps the CPU's bytes) and after (lines the core fetched speculatively
+// during the transfer are stale). A board's GPU, display, camera and MMC need not be cache-coherent; a barrier alone left the
+// CPU reading its own old lines of a GPU-written image (glpixmaptest step 4).
+EXPORT_C void Cache::SyncMemoryBeforeDmaWrite(TLinAddr aBase, TUint aSize, TUint32) { A64_DC_RANGE("cvac", aBase, aSize); }
+EXPORT_C void Cache::SyncMemoryBeforeDmaRead(TLinAddr aBase, TUint aSize) { A64_DC_RANGE("civac", aBase, aSize); }
+EXPORT_C void Cache::SyncMemoryBeforeDmaRead(TLinAddr aBase, TUint aSize, TUint32) { A64_DC_RANGE("civac", aBase, aSize); }
+EXPORT_C void Cache::SyncMemoryAfterDmaRead(TLinAddr aBase, TUint aSize) { A64_DC_RANGE("civac", aBase, aSize); }
+EXPORT_C void Cache::SyncMemoryAfterDmaRead(TLinAddr aBase, TUint aSize, TUint32) { A64_DC_RANGE("civac", aBase, aSize); }
 EXPORT_C TUint Cache::DmaBufferAlignment() { return DLine() > 64 ? DLine() : 64; }
 
 /******************************************************************************
