@@ -66,6 +66,7 @@ printf '#!/bin/sh\nargs=""\nfor a in "$@"; do case "$a" in -I-|-lang-c++) ;; *) 
 chmod +x "$SHIM/cpp"
 ( cd "$EKA/kernel" && PATH="$SHIM:$PATH" perl genexec.pl -i execs.txt \
     -e "$KINC/kernel/exec_enum.h" -u "$KINC/kernel/exec_user.h" -k "$KINC/kernel/exec_kernel.h" )
+python3 "$HERE/os/tools/kernel/sop64_execs.py" "$EKA/kernel/execs.txt" "$KINC/kernel/exec_enum.h" "$KINC/kernel/sop64_execs.h"	# SoP64 S5: 32-bit slow-exec pointer args
 
 BOARD="${PHOREPOC_ARM64_BOARD:-}"
 BOARD_HEADER=""; BOARD_DEFS=""; BOARD_CFLAGS=""; BOARD_SRCS=""; BOARD_RENFILES=""; BOARD_OBJS=""; LOAD_PA=""; BOOTCFG_OFF=""
