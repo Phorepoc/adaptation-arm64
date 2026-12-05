@@ -10,6 +10,7 @@
 // Provenance: basis: Arm ARM (AArch32 EL0 under an AArch64 EL1: SPSR.M[4], ESR EC 0x11, A32 SVC encoding, the
 //   VMSAv8-64 4 KB granule descriptors), u32exec.h (EXECUTIVE_FAST). derived: new code (Phorepoc).
 #include <memmodel.h>
+#include <kernel/cache.h>
 #include "mmu.h"
 
 extern "C" void kputs(const char*);
