@@ -604,6 +604,36 @@ extern "C" void el0_sync32(SA64UserFrame* aF)
 				__asm__ __volatile__("msr daifset, #2" : : : "memory");
 				return;
 				}
+			if (n == EFastExecPushTrapFrame || n == EFastExecPopTrapFrame)
+				{
+				// S7: the trap-frame list (sexec.cpp Push/PopTrapFrame) on the 32-bit TTrap: iState[16], iNext @64,
+				// iResult @68, iHandler @72 (the LP64 handlers would write the 64-bit layout). DThread::iFrame holds
+				// the 32-bit address zero-extended; the frame is read and written through the 4 GB + x alias.
+				DThread& t = *TheCurrentThread;
+				__asm__ __volatile__("msr daifclr, #2" : : : "memory");
+				if (n == EFastExecPushTrapFrame)
+					{
+					const TUint32 fr = (TUint32)aF->iX[0];
+					const TUint32 next = (TUint32)(TLinAddr)t.iFrame, handler = (TUint32)(TLinAddr)t.iTrapHandler;
+					kumemput((TAny*)Sop64UserPtr(fr + 64), &next, sizeof(next));
+					kumemput((TAny*)Sop64UserPtr(fr + 72), &handler, sizeof(handler));
+					t.iFrame = (TTrap*)(TLinAddr)fr;
+					aF->iX[0] = handler;
+					}
+				else
+					{
+					const TUint32 fr = (TUint32)(TLinAddr)t.iFrame;
+					if (fr)
+						{
+						TUint32 next = 0;
+						kumemget(&next, Sop64UserPtr(fr + 64), sizeof(next));
+						t.iFrame = (TTrap*)(TLinAddr)next;
+						}
+					aF->iX[0] = fr;
+					}
+				__asm__ __volatile__("msr daifset, #2" : : : "memory");
+				return;
+				}
 			TA64Exec f = (n < (TUint32)EpocFastExecTable[0]) ? (TA64Exec)EpocFastExecTable[n] : (TA64Exec)&InvalidFastExec;
 			aF->iX[0] = (TUint32)(*f)((TUint32)aF->iX[0], (TUint32)aF->iX[1], (TUint32)aF->iX[2], (TUint32)aF->iX[3], 0, 0, 0, 0);
 			return;
@@ -629,8 +659,11 @@ extern "C" void el0_sync32(SA64UserFrame* aF)
 		if (flags & KExecFlagExtraArgMask)
 			{
 			const TInt extra = (TInt)((flags >> 26) & 7) + 1;
+			// the ARM convention (nkern/arm/vectors.cia slow_swi "addne r2, sp, #4"): the block is the caller's r4 onwards
+			// (uc_exec.cia BTrace::OutX loads r4-r6, the TIpcArgs execs ldm their struct into r4-r8), not memory at r2
 			TUint32 w[8];
-			if (a[2]) kumemget(w, (const TAny*)a[2], extra * 4); else memclr(w, sizeof(w));
+			memclr(w, sizeof(w));
+			for (TInt k = 0; k < extra && 4 + k <= 12; ++k) w[k] = (TUint32)aF->iX[4 + k];
 			for (TInt k = 0; k < extra; ++k) extraArgs[k] = w[k];
 			// S6: the 32-bit pointers inside the block. TIpcArgs (SessionSend*): iArgs[0..3] + iFlags, 3 type bits per
 			// argument, bit 2 (TIpcArgs::EFlagDes) = a descriptor pointer. SIpcCopyInfo (MessageIpcCopy): iLocalPtr.
@@ -667,8 +700,13 @@ extern "C" void el0_sync32(SA64UserFrame* aF)
 		++reported;
 		TUint32 insn = 0;
 		if (ec == 0x11) kumemget(&insn, Sop64UserPtr((TUint32)aF->iElr - 4), sizeof(insn));
+		else if (ec == 0x00) kumemget(&insn, Sop64UserPtr((TUint32)aF->iElr), sizeof(insn));	// mapped (else an abort)
 		Kern::Printf("[sop64] AArch32 EC %02x insn %08x pc %08x r0 %08x r1 %08x lr %08x", ec, insn, (TUint)aF->iElr,
 			(TUint)aF->iX[0], (TUint)aF->iX[1], (TUint)aF->iX[14]);
+		Kern::Printf("[sop64]   r2 %08x r3 %08x r4 %08x r5 %08x r6 %08x r7 %08x r8 %08x", (TUint)aF->iX[2], (TUint)aF->iX[3],
+			(TUint)aF->iX[4], (TUint)aF->iX[5], (TUint)aF->iX[6], (TUint)aF->iX[7], (TUint)aF->iX[8]);
+		Kern::Printf("[sop64]   r9 %08x r10 %08x r11 %08x r12 %08x sp %08x cpsr %08x", (TUint)aF->iX[9], (TUint)aF->iX[10],
+			(TUint)aF->iX[11], (TUint)aF->iX[12], (TUint)aF->iX[13], (TUint)aF->iSpsr);
 		}
 	}
 	UserFault(aF, esr);
@@ -714,10 +752,40 @@ void Arm64_EnterUser(DThread* aT, SThreadCreateInfo& aInfo)
 	TUint64 spsr = 0;
 	if (p->iAttributes & DProcess::ESop64)
 		{
+		// S6: the ILP32 forms of what a thread finds at its stack top. TLocalThreadData {iHeap, iScheduler, iTrapHandler,
+		// iThreadId, ...}: the thread id at +12, TPIDRURW (= TPIDR_EL0 bits 31:0) -> it. The kernel's LP64 view of it
+		// (TLocalThreadData::Close at exit) must not run: no KThreadFlagLocalThreadDataValid. The creation info
+		// (SStdEpocThreadCreateInfo, 64 bytes ILP32) is rebuilt field by field below the TLocalThreadData.
+#ifdef __USERSIDE_THREAD_DATA__
+		memset(top, 0, KLocalThreadDataSize);
+		*(TUint32*)(top + 12) = aT->iId;
+		aT->iFlags &= ~KThreadFlagLocalThreadDataValid;
+		tls = (TUint32)(TLinAddr)top;
+#else
+		tls = 0;
+#endif
+		const SStdEpocThreadCreateInfo& s = (const SStdEpocThreadCreateInfo&)aInfo;
+		const TBool std = aInfo.iTotalSize >= (TInt)sizeof(SStdEpocThreadCreateInfo);
+		TUint32 w[16];
+		memclr(w, sizeof(w));
+		w[0] = (TUint32)(TLinAddr)aInfo.iHandle;		w[1] = aInfo.iType;
+		w[2] = (TUint32)(TLinAddr)aInfo.iFunction;		w[3] = (TUint32)(TLinAddr)aInfo.iPtr;
+		w[4] = (TUint32)(TLinAddr)aInfo.iSupervisorStack;	w[5] = aInfo.iSupervisorStackSize;
+		w[6] = (TUint32)(TLinAddr)aInfo.iUserStack;		w[7] = aInfo.iUserStackSize;
+		w[8] = aInfo.iInitialThreadPriority;
+		w[9] = *(const TUint32*)&aInfo.iName;			w[10] = (TUint32)(TLinAddr)aInfo.iName.Ptr();	// TPtrC {hdr, ptr32}
+		w[11] = std ? 64 : 48;							// iTotalSize
+		if (std)
+			{
+			w[12] = (TUint32)(TLinAddr)s.iAllocator;	w[13] = s.iHeapInitialSize;
+			w[14] = s.iHeapMaxSize;						w[15] = s.iFlags;
+			}
+		usp = (TUint8*)((TLinAddr)(top - w[11]) & ~(TLinAddr)0xF);
+		memcpy(usp, w, w[11]);
+		rUsp = (TUint64)usp;
 		spsr = 0x10 | ((pc & 1) ? 0x20 : 0);
 		pc = (TUint32)pc & ~1u;
 		usp = (TUint8*)(TLinAddr)(TUint32)(TLinAddr)usp;
-		tls = 0;
 		Kern::Printf("[sop64] enter AArch32 pc %08x sp %08x%s", (TUint)pc, (TUint)(TLinAddr)usp, (spsr & 0x20) ? " (Thumb)" : "");
 		}
 	register TUint64 rWhy asm("x22") = first ? 0 : 1;
