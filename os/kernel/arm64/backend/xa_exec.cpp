@@ -568,7 +568,15 @@ extern "C" void el0_sync(SA64UserFrame* aF)
  * so it is read from the instruction at ELR-4. S2 serves fast execs with the arguments zero-extended and the
  * result cut to 32 bits; slow execs and the per-exec argument shapes are rung S5 (thunks from the exec table).
  ******************************************************************************/
-extern "C" TBool Sop64TestSvc(TUint32 aImm, TUint64 aEsr);	// xa_sop64.cpp: the S2 test's svc (it may not return)
+extern "C" TBool Sop64TestSvc(TUint32 aImm, TUint64 aEsr);
+// A 32-bit (SoP64) thread's address x is its process's memory at 4 GB + x (the S3 alias): the kernel reads and writes
+// it there, where the user-pointer checks (kumemget/kumemput) expect user memory. The S2 boot test (a kernel thread
+// with a private table) keeps the raw address.
+static inline const TAny* Sop64UserPtr(TUint32 aAddr)
+	{
+	DProcess* p = TheCurrentThread->iOwningProcess;
+	return (const TAny*)(TLinAddr)((p && (p->iAttributes & DProcess::ESop64)) ? (TUint64)aAddr + KUserWindowBase : (TUint64)aAddr);
+	}	// xa_sop64.cpp: the S2 test's svc (it may not return)
 extern "C" void el0_sync32(SA64UserFrame* aF)
 	{
 	TUint64 esr; __asm__ __volatile__("mrs %0, esr_el1" : "=r"(esr));
@@ -581,7 +589,7 @@ extern "C" void el0_sync32(SA64UserFrame* aF)
 	if (ec == 0x11)		// SVC from AArch32 (A32; a Thumb svc carries 8 bits at ELR-2: S5)
 		{
 		TUint32 insn = 0;
-		kumemget(&insn, (const TAny*)(aF->iElr - 4), sizeof(insn));
+		kumemget(&insn, Sop64UserPtr((TUint32)aF->iElr - 4), sizeof(insn));
 		const TUint32 imm = insn & 0xffffffu;
 		if (Sop64TestSvc(imm, esr))
 			return;
@@ -602,6 +610,18 @@ extern "C" void el0_sync32(SA64UserFrame* aF)
 		}
 	if (Sop64TestSvc(0xffffffffu, esr))	// the S2 test ends on anything else (reports it)
 		return;
+	{
+	// S4/S5: what a real 32-bit thread asked for before the fault path takes it (bounded: the first 16 per boot)
+	static TInt reported;
+	if (reported < 16)
+		{
+		++reported;
+		TUint32 insn = 0;
+		if (ec == 0x11) kumemget(&insn, Sop64UserPtr((TUint32)aF->iElr - 4), sizeof(insn));
+		Kern::Printf("[sop64] AArch32 EC %02x insn %08x pc %08x r0 %08x r1 %08x lr %08x", ec, insn, (TUint)aF->iElr,
+			(TUint)aF->iX[0], (TUint)aF->iX[1], (TUint)aF->iX[14]);
+		}
+	}
 	UserFault(aF, esr);
 	}
 
@@ -639,14 +659,27 @@ void Arm64_EnterUser(DThread* aT, SThreadCreateInfo& aInfo)
 	register TUint64 rKsp asm("x19") = ksp;
 	register TUint64 rUsp asm("x20") = (TUint64)usp;
 	register TUint64 rPc asm("x21") = pc;
+	// SoP64 (sop64.md S4): a 32-bit process's thread enters AArch32 usr mode at the low-4 GB view of its entry point and
+	// stack (VA 4 GB + x -> x, board_switch_as); Thumb when the entry address has bit 0 set. Its creation info is still
+	// the LP64 layout here: the 32-bit SThreadCreateInfo is rung S6.
+	TUint64 spsr = 0;
+	if (p->iAttributes & DProcess::ESop64)
+		{
+		spsr = 0x10 | ((pc & 1) ? 0x20 : 0);
+		pc = (TUint32)pc & ~1u;
+		usp = (TUint8*)(TLinAddr)(TUint32)(TLinAddr)usp;
+		tls = 0;
+		Kern::Printf("[sop64] enter AArch32 pc %08x sp %08x%s", (TUint)pc, (TUint)(TLinAddr)usp, (spsr & 0x20) ? " (Thumb)" : "");
+		}
 	register TUint64 rWhy asm("x22") = first ? 0 : 1;
 	register TUint64 rTls asm("x23") = tls;
+	register TUint64 rSpsr asm("x24") = spsr;
 	__asm__ __volatile__(
 		"msr daifset, #2\n\t"
 		"mov sp, x19\n\t"
 		"msr sp_el0, x20\n\t"
 		"msr elr_el1, x21\n\t"
-		"msr spsr_el1, xzr\n\t"
+		"msr spsr_el1, x24\n\t"
 		"msr tpidr_el0, x23\n\t"
 		"mov x0, x22\n\t"
 		"mov x1, x20\n\t"
@@ -656,7 +689,7 @@ void Arm64_EnterUser(DThread* aT, SThreadCreateInfo& aInfo)
 		"mov x20, xzr\n\t mov x21, xzr\n\t mov x22, xzr\n\t mov x23, xzr\n\t mov x24, xzr\n\t mov x25, xzr\n\t"
 		"mov x26, xzr\n\t mov x27, xzr\n\t mov x28, xzr\n\t mov x29, xzr\n\t mov x30, xzr\n\t"
 		"eret"
-		: : "r"(rKsp), "r"(rUsp), "r"(rPc), "r"(rWhy), "r"(rTls) : "memory");
+		: : "r"(rKsp), "r"(rUsp), "r"(rPc), "r"(rWhy), "r"(rTls), "r"(rSpsr) : "memory");
 	__builtin_unreachable();
 	}
 
@@ -668,7 +701,7 @@ void Arm64_EnterUser(DThread* aT, SThreadCreateInfo& aInfo)
  * the incoming thread's live IPC alias is rewritten first (xsched.cia "check for memory being aliased").
  ******************************************************************************/
 static __attribute__((aligned(4096))) TUint64 AsidL1[KNumOsAsids][512];
-const TInt KSop64ProcessAttr = 0x00000100;	// DProcess::iAttributes: a 32-bit (SoP64) process; a free bit (kern_priv.h)
+const TInt KSop64ProcessAttr = DProcess::ESop64;	// a 32-bit (SoP64) process (kern_priv.h, set by DMemModelProcess::DoCreate)
 const TUint64 KImageVaOffset = 0xFFFFFF8000000000ul;	// the kernel image runs at K + PA (bootstrap linear map)
 
 extern "C" void Arm64_AliasRestore(DMemModelThread* aT);	// xa_mmu.cpp
