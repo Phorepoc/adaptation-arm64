@@ -632,6 +632,16 @@ extern "C" void el0_sync32(SA64UserFrame* aF)
 			TUint32 w[8];
 			if (a[2]) kumemget(w, (const TAny*)a[2], extra * 4); else memclr(w, sizeof(w));
 			for (TInt k = 0; k < extra; ++k) extraArgs[k] = w[k];
+			// S6: the 32-bit pointers inside the block. TIpcArgs (SessionSend*): iArgs[0..3] + iFlags, 3 type bits per
+			// argument, bit 2 (TIpcArgs::EFlagDes) = a descriptor pointer. SIpcCopyInfo (MessageIpcCopy): iLocalPtr.
+			if (i == KSop64ExecSessionSend || i == KSop64ExecSessionSendSync)
+				{
+				for (TInt k = 0; k < 4; ++k)
+					if (((w[4] >> (3 * k)) & 4) && w[k])
+						extraArgs[k] += KUserWindowBase;
+				}
+			else if (i == KSop64ExecMessageIpcCopy && w[0])
+				extraArgs[0] += KUserWindowBase;
 			a[2] = (TUintPtr)extraArgs;
 			}
 		if (flags & KExecFlagClaim)
@@ -723,7 +733,9 @@ void Arm64_EnterUser(DThread* aT, SThreadCreateInfo& aInfo)
 		"mov x0, x22\n\t"
 		"mov x1, x20\n\t"
 		"mov x2, xzr\n\t mov x3, xzr\n\t mov x4, xzr\n\t mov x5, xzr\n\t mov x6, xzr\n\t mov x7, xzr\n\t"
-		"mov x8, xzr\n\t mov x9, xzr\n\t mov x10, xzr\n\t mov x11, xzr\n\t mov x12, xzr\n\t mov x13, xzr\n\t"
+		"mov x8, xzr\n\t mov x9, xzr\n\t mov x10, xzr\n\t mov x11, xzr\n\t mov x12, xzr\n\t"
+		// AArch32 (SPSR != 0): r13_usr is X13, not SP_EL0 -- the 32-bit thread's stack pointer goes there
+		"cmp x24, #0\n\t csel x13, xzr, x20, eq\n\t"
 		"mov x14, xzr\n\t mov x15, xzr\n\t mov x16, xzr\n\t mov x17, xzr\n\t mov x18, xzr\n\t mov x19, xzr\n\t"
 		"mov x20, xzr\n\t mov x21, xzr\n\t mov x22, xzr\n\t mov x23, xzr\n\t mov x24, xzr\n\t mov x25, xzr\n\t"
 		"mov x26, xzr\n\t mov x27, xzr\n\t mov x28, xzr\n\t mov x29, xzr\n\t mov x30, xzr\n\t"
