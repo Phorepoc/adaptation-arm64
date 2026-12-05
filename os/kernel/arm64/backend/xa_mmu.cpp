@@ -23,12 +23,24 @@ static inline TUint64 TlbiArg(TLinAddr aLinAddrAndAsid)
 	TUint64 asid = aLinAddrAndAsid & KPageMask;
 	return ((aLinAddrAndAsid >> KPageShift) & 0xFFFFFFFFFFFull) | (asid << 48);
 	}
+// SoP64 (sop64.md S3): a 32-bit process sees its user window [4 GB, 8 GB) again at [0, 4 GB) (board_switch_as), so a
+// page's TLB entry may be cached under either VA: invalidate the low mirror too (same ASID).
+static inline TBool InUserWindow(TLinAddr aLinAddrAndAsid)
+	{ return (aLinAddrAndAsid >> 32) == 1; }
 void DoInvalidateTLBForPage(TLinAddr aLinAddrAndAsid)
-	{ __asm__ __volatile__("dsb ishst; tlbi vae1, %0; dsb ish; isb" : : "r"(TlbiArg(aLinAddrAndAsid)) : "memory"); }
+	{
+	__asm__ __volatile__("dsb ishst; tlbi vae1, %0; dsb ish; isb" : : "r"(TlbiArg(aLinAddrAndAsid)) : "memory");
+	if (InUserWindow(aLinAddrAndAsid))
+		__asm__ __volatile__("dsb ishst; tlbi vae1, %0; dsb ish; isb" : : "r"(TlbiArg(aLinAddrAndAsid - ((TLinAddr)1 << 32))) : "memory");
+	}
 void DoInvalidateTLB()
 	{ __asm__ __volatile__("dsb ishst; tlbi vmalle1; dsb ish; isb" ::: "memory"); }
 void InvalidateTLBForPage(TLinAddr aLinAddrAndAsid)
-	{ __asm__ __volatile__("dsb ishst; tlbi vae1is, %0; dsb ish; isb" : : "r"(TlbiArg(aLinAddrAndAsid)) : "memory"); }
+	{
+	__asm__ __volatile__("dsb ishst; tlbi vae1is, %0; dsb ish; isb" : : "r"(TlbiArg(aLinAddrAndAsid)) : "memory");
+	if (InUserWindow(aLinAddrAndAsid))
+		__asm__ __volatile__("dsb ishst; tlbi vae1is, %0; dsb ish; isb" : : "r"(TlbiArg(aLinAddrAndAsid - ((TLinAddr)1 << 32))) : "memory");
+	}
 void InvalidateTLB()
 	{ __asm__ __volatile__("dsb ishst; tlbi vmalle1is; dsb ish; isb" ::: "memory"); }
 void InvalidateTLBForAsid(TUint aAsid)

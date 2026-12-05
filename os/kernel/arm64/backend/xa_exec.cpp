@@ -830,9 +830,13 @@ extern "C" void board_switch_as(NThreadBase* aNext)
 		Arm64_AliasRestore((DMemModelThread*)_LOFF(aNext, DThread, iNThread));	// a live IPC alias
 	TAny* as = aNext->iAddressSpace;
 	TSubScheduler& ss = SubScheduler();
-	if (!as || as == ss.iAddressSpace)
+	if (!as)
 		return;
 	const TInt asid = ((DMemModelProcess*)as)->iOsAsid;
+	// the same DProcess pointer is not proof of the same address space: a dead process's object (and ASID) can be
+	// reused by the next one, which has its own page directory -- refill unless the ASID's table already maps it
+	if (as == ss.iAddressSpace && ((AsidL1[asid][KUserWindowBase >> 30] & ~(TUint64)0xfff) == ((DMemModelProcess*)as)->iPageDir))
+		return;
 	// The PD's physical pages, as PageDirectoryAllocator::Alloc lays them out (no linear->physical lookup, as the
 	// x86 DoProcessSwitch loads iPageDir into CR3): the local part (mpdalloc.cpp KLocalPdPages, the [4 GB, 6 GB) half) is the
 	// process's own contiguous iPageDir; the global part (6-8 GB: the ROM, global chunks) is the KERNEL process's
