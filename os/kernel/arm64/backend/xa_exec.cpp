@@ -562,6 +562,50 @@ extern "C" void el0_sync(SA64UserFrame* aF)
 	}
 
 /******************************************************************************
+ * SoP64 rung S2 (docs: sop64.md): an exception from AArch32 EL0 (vectors.S sync_el0_32). The frame is the AArch64
+ * one: r0-r14 in iX[0..14] (their upper halves are not the thread's), ELR = the AArch32 PC. An A32 SVC's 24-bit
+ * immediate is the 32-bit EKA2 exec number (u32exec.h: EXECUTIVE_FAST = bit 23); ESR keeps only its low 16 bits,
+ * so it is read from the instruction at ELR-4. S2 serves fast execs with the arguments zero-extended and the
+ * result cut to 32 bits; slow execs and the per-exec argument shapes are rung S5 (thunks from the exec table).
+ ******************************************************************************/
+extern "C" TBool Sop64TestSvc(TUint32 aImm, TUint64 aEsr);	// xa_sop64.cpp: the S2 test's svc (it may not return)
+extern "C" void el0_sync32(SA64UserFrame* aF)
+	{
+	TUint64 esr; __asm__ __volatile__("mrs %0, esr_el1" : "=r"(esr));
+	const TUint ec = (TUint)(esr >> 26) & 0x3f;
+	if (ec == 0x07)		// FP/SIMD access trapped (lazy FP context), as from AArch64
+		{
+		fpu_trap();
+		return;
+		}
+	if (ec == 0x11)		// SVC from AArch32 (A32; a Thumb svc carries 8 bits at ELR-2: S5)
+		{
+		TUint32 insn = 0;
+		kumemget(&insn, (const TAny*)(aF->iElr - 4), sizeof(insn));
+		const TUint32 imm = insn & 0xffffffu;
+		if (Sop64TestSvc(imm, esr))
+			return;
+		if (imm & 0x800000u)
+			{
+			const TUint32 n = imm & 0x7fffffu;
+			if (n == 0)
+				{
+				__asm__ __volatile__("msr daifclr, #2" : : : "memory");
+				NKern::WaitForAnyRequest();
+				__asm__ __volatile__("msr daifset, #2" : : : "memory");
+				return;
+				}
+			TA64Exec f = (n < (TUint32)EpocFastExecTable[0]) ? (TA64Exec)EpocFastExecTable[n] : (TA64Exec)&InvalidFastExec;
+			aF->iX[0] = (TUint32)(*f)((TUint32)aF->iX[0], (TUint32)aF->iX[1], (TUint32)aF->iX[2], (TUint32)aF->iX[3], 0, 0, 0, 0);
+			return;
+			}
+		}
+	if (Sop64TestSvc(0xffffffffu, esr))	// the S2 test ends on anything else (reports it)
+		return;
+	UserFault(aF, esr);
+	}
+
+/******************************************************************************
  * First entry to user mode (kernel/x86/ckernel.cia EpocThreadFunction, epoc_user_thread)
  ******************************************************************************/
 extern "C" void Arm64_InstallDeathLog();	// xa_variant.cpp: the [death] serial log (a DKernelEventHandler)
@@ -624,6 +668,7 @@ void Arm64_EnterUser(DThread* aT, SThreadCreateInfo& aInfo)
  * the incoming thread's live IPC alias is rewritten first (xsched.cia "check for memory being aliased").
  ******************************************************************************/
 static __attribute__((aligned(4096))) TUint64 AsidL1[KNumOsAsids][512];
+const TInt KSop64ProcessAttr = 0x00000100;	// DProcess::iAttributes: a 32-bit (SoP64) process; a free bit (kern_priv.h)
 const TUint64 KImageVaOffset = 0xFFFFFF8000000000ul;	// the kernel image runs at K + PA (bootstrap linear map)
 
 extern "C" void Arm64_AliasRestore(DMemModelThread* aT);	// xa_mmu.cpp
@@ -651,6 +696,12 @@ extern "C" void board_switch_as(NThreadBase* aNext)
 	TUint64* l1 = AsidL1[asid];
 	for (TInt i = 0; i < (TInt)(KPageDirectorySize >> KPageShift); ++i)
 		l1[(KUserWindowBase >> 30) + i] = ((i < (TInt)(1u << (KPageDirectoryShift - 1 - KPageShift)) ? pdPhys : kpdPhys) + ((TUint64)i << KPageShift)) | 0x3;
+	// SoP64 rung S3 (sop64.md): a 32-bit process (KSop64ProcessAttr) sees the same page directory again at [0, 4 GB),
+	// so its 32-bit VA x and the kernel's view 4 GB + x are one memory (global part included). Cleared otherwise: an
+	// ASID's table is reused by the next process that gets the ASID.
+	const TBool sop64 = !!(((DMemModelProcess*)as)->iAttributes & KSop64ProcessAttr);
+	for (TInt i = 0; i < (TInt)(KPageDirectorySize >> KPageShift); ++i)
+		l1[i] = sop64 ? l1[(KUserWindowBase >> 30) + i] : 0;
 	const TUint64 ttbr = ((TUint64)l1 - KImageVaOffset) | ((TUint64)asid << 48);
 	// the bootstrap's identity blocks are global TLB entries: flush, or truncated pointers keep "working"
 	__asm__ __volatile__("dsb ishst; msr ttbr0_el1, %0; isb; tlbi vmalle1; dsb ish; isb" : : "r"(ttbr) : "memory");

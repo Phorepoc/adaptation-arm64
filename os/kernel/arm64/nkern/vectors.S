@@ -36,8 +36,10 @@ vectors_el1:
     b       irq_el0
     FATAL 10
     FATAL 11
-    FATAL 12         /* lower EL AArch32 (SoP64, later) */
-    FATAL 13
+    .balign 0x80     /* lower EL AArch32: sync (SoP64: svc = a 32-bit exec call; FP trap) */
+    b       sync_el0_32
+    .balign 0x80     /*                   irq  (the same frame and path as from AArch64) */
+    b       irq_el0
     FATAL 14
     FATAL 15
 
@@ -236,6 +238,80 @@ sync_el0:
     bl      el0_sync
     bl      el0_user_callbacks          /* queued TUserModeCallbacks (request completions) before EL0 */
     b       el0_return
+
+/* SoP64 (docs: sop64.md rung S2): entry from AArch32 EL0. r0-r14 arrive in x0-x14 (r13 = the user SP, r14 = LR),
+ * so the AArch64 frame holds them; ELR = the AArch32 PC, SPSR.M[4] = 1, and el0_return goes back the same way. */
+sync_el0_32:
+    SAVE_EL0
+    mov     x0, sp
+    bl      el0_sync32
+    bl      el0_user_callbacks
+    b       el0_return
+
+/* the S2 test harness (xa_sop64.cpp): sop64_enter(jmp, ttbr0) saves x19-x30, SP, DAIF and TTBR0 in jmp[0..15],
+ * switches TTBR0 to the test's table and ERETs to AArch32 usr mode at 0x8000 with IRQ/FIQ masked (no reschedule
+ * can run while TTBR0 is the test's); sop64_leave(jmp, ret) undoes it and returns ret from sop64_enter. */
+    .global sop64_enter
+sop64_enter:
+    stp     x19, x20, [x0, #0]
+    stp     x21, x22, [x0, #16]
+    stp     x23, x24, [x0, #32]
+    stp     x25, x26, [x0, #48]
+    stp     x27, x28, [x0, #64]
+    stp     x29, x30, [x0, #80]
+    mov     x2, sp
+    mrs     x3, daif
+    stp     x2, x3, [x0, #96]
+    msr     daifset, #0xf
+    mrs     x2, ttbr0_el1
+    str     x2, [x0, #112]
+    dsb     ishst
+    msr     ttbr0_el1, x1
+    isb
+    tlbi    vmalle1
+    dsb     ish
+    isb
+    mov     x2, #0x8000
+    msr     elr_el1, x2
+    mov     x2, #0x1d0          /* M = 0x10 usr (M[4] = AArch32), A32, A+I+F masked */
+    msr     spsr_el1, x2
+    mov     x13, #0xa000        /* r13 = the stack page's top */
+    mov     x0, xzr
+    mov     x1, xzr
+    mov     x2, xzr
+    mov     x3, xzr
+    mov     x4, xzr
+    mov     x5, xzr
+    mov     x6, xzr
+    mov     x7, xzr
+    mov     x8, xzr
+    mov     x9, xzr
+    mov     x10, xzr
+    mov     x11, xzr
+    mov     x12, xzr
+    mov     x14, xzr
+    eret
+
+    .global sop64_leave
+sop64_leave:
+    ldr     x2, [x0, #112]
+    dsb     ishst
+    msr     ttbr0_el1, x2
+    isb
+    tlbi    vmalle1
+    dsb     ish
+    isb
+    ldp     x19, x20, [x0, #0]
+    ldp     x21, x22, [x0, #16]
+    ldp     x23, x24, [x0, #32]
+    ldp     x25, x26, [x0, #48]
+    ldp     x27, x28, [x0, #64]
+    ldp     x29, x30, [x0, #80]
+    ldp     x2, x3, [x0, #96]
+    mov     sp, x2
+    msr     daif, x3
+    mov     x0, x1
+    ret
 
 irq_el0:
     SAVE_EL0

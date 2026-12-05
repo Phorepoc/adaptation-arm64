@@ -170,6 +170,8 @@ void A::Init3()
 	{
 	extern void Arm64_RamAbove4GCheck();
 	Arm64_RamAbove4GCheck();
+	extern void Sop64S2Test();		// xa_sop64.cpp: SoP64 rung S2, a loop in AArch32 EL0
+	Sop64S2Test();
 	DummyMsgQ.SetDfcQ(K::DfcQ0);
 	DummyMsgQ.Receive();
 	}
