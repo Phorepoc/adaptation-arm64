@@ -27,6 +27,7 @@
 #                       PHE_BOOTCFG_OFF
 #        MCPU           its CPU (default cortex-a53)
 #        BOARD_OBJS     prebuilt objects (C code it builds itself)
+#   4. PHOREPOC_KERNEL_ADDONS: architecture-level kernel sources from other repositories (hooks: backend/xa_exec.cpp)
 #      -> $KOUT/ekern.elf and $KOUT/Image (objcopy -O binary)
 #
 # Paths: PHOREPOC_PDK, PHOREPOC_CORE, PHOREPOC_SYMBIAN, PHOREPOC_BUILD as the 32-bit recipe; PHOREPOC_KERNEL_LP64 = the
@@ -117,6 +118,10 @@ done
 cp "$PHOREPOC_CORE/os/toolchain/shims/nkernsmp_board/nk_bal.cpp" "$EKA/nkernsmp/nk_bal.cpp"
 cc "$OBJ/k" "" "$EKA/nkernsmp/nk_bal.cpp"
 for b in "$A"/nkern/arm64smp/*.cpp "$A"/backend/*.cpp "$LPK/p64loader.cpp"; do cc "$OBJ/k" "" "$b"; done
+# architecture-level kernel addons (PHOREPOC_KERNEL_ADDONS: their .cpp files, set by the image recipe from the board's
+# REPOS -- e.g. the 32-bit app support's kernel half); compiled like the core, linked into the kernel object. The kernel
+# reaches them only through weak hooks (backend/xa_exec.cpp), so a kernel without them is complete.
+for b in ${PHOREPOC_KERNEL_ADDONS:-}; do cc "$OBJ/k" "-I $(dirname "$b")" "$b"; done
 # the local-media stack, unmodified, entry points renamed (started by board/am_media.cpp)
 MED="-I $EKA/drivers/locmedia -I $EKA/drivers/locmedia/traces -I $EKA/include/drivers"
 cc "$OBJ/k" "$MED -DInitExtension=InitExtension_locmedia -DKernelModuleEntry=KernelModuleEntry_locmedia -DCreateLogicalDevice=CreateLogicalDevice_locmedia" "$EKA/drivers/locmedia/locmedia.cpp"

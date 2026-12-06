@@ -454,7 +454,16 @@ extern "C" void Lp64DumpUserCaller()
 	}
 
 const TUint32 KSop64XlateSvc = 0x5A64;	// SoP64: the svc of translated A32 code (= the translator's KSvcMarker)
+const TUint32 KSop64XlateMissSvc = 0x5A65;	// SoP64: translated code left its section (w16 = the guest address)
 static void Sop64Svc32(SA64UserFrame* aF, TUint32 imm, TUint64 esr);
+// SoP64 translation: a kernel addon (recipes/kernel.sh PHOREPOC_KERNEL_ADDONS) defines these; weak = no translator
+// in this kernel (32-bit processes then run native AArch32 only).
+//   Sop64XlateThreadEntry: a 32-bit process's thread is about to enter user mode at aGuestPc (sp aGuestSp). KErrNone =
+//     the process runs translated: enter AArch64 EL0 at *aHostPc with x30 = *aLr. Anything else = native AArch32.
+//   Sop64XlateMiss: translated code left its section ("svc #0x5A65", w16 = the guest target): set the frame's ELR
+//     (and x30) to the target's translation. KErrNone = done; else the thread faults.
+extern "C" TInt Sop64XlateThreadEntry(DThread* aT, TUint32 aGuestPc, TUint32 aGuestSp, TUint64* aHostPc, TUint64* aLr) __attribute__((weak));
+extern "C" TInt Sop64XlateMiss(SA64UserFrame* aF) __attribute__((weak));
 
 extern "C" void el0_sync(SA64UserFrame* aF)
 	{
@@ -477,6 +486,15 @@ extern "C" void el0_sync(SA64UserFrame* aF)
 	if ((esr & 0xffffu) == KSop64XlateSvc && (TheCurrentThread->iOwningProcess->iAttributes & DProcess::ESop64))
 		{
 		Sop64Svc32(aF, (TUint32)aF->iX[16] & 0xffffffu, esr);
+		return;
+		}
+	if ((esr & 0xffffu) == KSop64XlateMissSvc && (TheCurrentThread->iOwningProcess->iAttributes & DProcess::ESop64) && Sop64XlateMiss)
+		{
+		__asm__ __volatile__("msr daifclr, #2" : : : "memory");
+		const TInt r = Sop64XlateMiss(aF);
+		__asm__ __volatile__("msr daifset, #2" : : : "memory");
+		if (r != KErrNone)
+			UserFault(aF, esr);
 		return;
 		}
 	const TUint32 n = (TUint32)aF->iX[8];
@@ -1013,7 +1031,7 @@ void Arm64_EnterUser(DThread* aT, SThreadCreateInfo& aInfo)
 	// SoP64 (sop64.md S4): a 32-bit process's thread enters AArch32 usr mode at the low-4 GB view of its entry point and
 	// stack (VA 4 GB + x -> x, board_switch_as); Thumb when the entry address has bit 0 set. Its creation info is still
 	// the LP64 layout here: the 32-bit SThreadCreateInfo is rung S6.
-	TUint64 spsr = 0;
+	TUint64 spsr = 0, lr = 0, sop64 = 0;
 	if (p->iAttributes & DProcess::ESop64)
 		{
 		// S6: the ILP32 forms of what a thread finds at its stack top. TLocalThreadData {iHeap, iScheduler, iTrapHandler,
@@ -1050,11 +1068,24 @@ void Arm64_EnterUser(DThread* aT, SThreadCreateInfo& aInfo)
 		spsr = 0x10 | ((pc & 1) ? 0x20 : 0);
 		pc = (TUint32)pc & ~1u;
 		usp = (TUint8*)(TLinAddr)(TUint32)(TLinAddr)usp;
-		Kern::Printf("[sop64] enter AArch32 pc %08x sp %08x%s", (TUint)pc, (TUint)(TLinAddr)usp, (spsr & 0x20) ? " (Thumb)" : "");
+		sop64 = 1;
+		TUint64 hpc = 0, hlr = 0;
+		if (!(spsr & 0x20) && Sop64XlateThreadEntry && Sop64XlateThreadEntry(aT, (TUint32)pc, (TUint32)(TLinAddr)usp, &hpc, &hlr) == KErrNone)
+			{
+			// translated: AArch64 EL0 (SPSR 0) in the translation of the entry point; the guest sp stays in x13
+			Kern::Printf("[sop64] enter translated pc %08x -> %lx sp %08x", (TUint)pc, (unsigned long)hpc, (TUint)(TLinAddr)usp);
+			spsr = 0;
+			pc = hpc;
+			lr = hlr;
+			}
+		else
+			Kern::Printf("[sop64] enter AArch32 pc %08x sp %08x%s", (TUint)pc, (TUint)(TLinAddr)usp, (spsr & 0x20) ? " (Thumb)" : "");
 		}
 	register TUint64 rWhy asm("x22") = first ? 0 : 1;
 	register TUint64 rTls asm("x23") = tls;
 	register TUint64 rSpsr asm("x24") = spsr;
+	register TUint64 rLr asm("x25") = lr;		// SoP64 translated: the section's trampoline
+	register TUint64 rSop asm("x26") = sop64;	// a 32-bit process: its sp goes to x13 (r13_usr / the translated guest sp)
 	__asm__ __volatile__(
 		"msr daifset, #2\n\t"
 		"mov sp, x19\n\t"
@@ -1066,13 +1097,14 @@ void Arm64_EnterUser(DThread* aT, SThreadCreateInfo& aInfo)
 		"mov x1, x20\n\t"
 		"mov x2, xzr\n\t mov x3, xzr\n\t mov x4, xzr\n\t mov x5, xzr\n\t mov x6, xzr\n\t mov x7, xzr\n\t"
 		"mov x8, xzr\n\t mov x9, xzr\n\t mov x10, xzr\n\t mov x11, xzr\n\t mov x12, xzr\n\t"
-		// AArch32 (SPSR != 0): r13_usr is X13, not SP_EL0 -- the 32-bit thread's stack pointer goes there
-		"cmp x24, #0\n\t csel x13, xzr, x20, eq\n\t"
+		// a 32-bit process: r13_usr (native) or the translated guest sp is X13, not SP_EL0 -- the stack pointer goes there
+		"cmp x26, #0\n\t csel x13, xzr, x20, eq\n\t"
+		"mov x30, x25\n\t"
 		"mov x14, xzr\n\t mov x15, xzr\n\t mov x16, xzr\n\t mov x17, xzr\n\t mov x18, xzr\n\t mov x19, xzr\n\t"
 		"mov x20, xzr\n\t mov x21, xzr\n\t mov x22, xzr\n\t mov x23, xzr\n\t mov x24, xzr\n\t mov x25, xzr\n\t"
-		"mov x26, xzr\n\t mov x27, xzr\n\t mov x28, xzr\n\t mov x29, xzr\n\t mov x30, xzr\n\t"
+		"mov x26, xzr\n\t mov x27, xzr\n\t mov x28, xzr\n\t mov x29, xzr\n\t"
 		"eret"
-		: : "r"(rKsp), "r"(rUsp), "r"(rPc), "r"(rWhy), "r"(rTls), "r"(rSpsr) : "memory");
+		: : "r"(rKsp), "r"(rUsp), "r"(rPc), "r"(rWhy), "r"(rTls), "r"(rSpsr), "r"(rLr), "r"(rSop) : "memory");
 	__builtin_unreachable();
 	}
 
