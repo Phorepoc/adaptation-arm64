@@ -1079,7 +1079,7 @@ void Arm64_EnterUser(DThread* aT, SThreadCreateInfo& aInfo)
 		usp = (TUint8*)(TLinAddr)(TUint32)(TLinAddr)usp;
 		sop64 = 1;
 		TUint64 hpc = 0, hlr = 0;
-		if (!(spsr & 0x20) && Sop64XlateThreadEntry && Sop64XlateThreadEntry(aT, (TUint32)pc, (TUint32)(TLinAddr)usp, &hpc, &hlr) == KErrNone)
+		if (Sop64XlateThreadEntry && Sop64XlateThreadEntry(aT, (TUint32)pc | ((spsr & 0x20) ? 1u : 0u), (TUint32)(TLinAddr)usp, &hpc, &hlr) == KErrNone)
 			{
 			// translated: AArch64 EL0 (SPSR 0) in the translation of the entry point; the guest sp stays in x13
 			Kern::Printf("[sop64] enter translated pc %08x -> %lx sp %08x", (TUint)pc, (unsigned long)hpc, (TUint)(TLinAddr)usp);
