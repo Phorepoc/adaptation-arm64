@@ -8,6 +8,8 @@
 #include <kern_priv.h>
 
 extern "C" void kputs(const char*);
+extern "C" void Sop64IpcRingDump();	// xa_exec.cpp: the last 32-bit IPC requests
+void Sop64ThreadsDump();	// xa_exec.cpp: every 32-bit thread's wait object + user pc
 static const TInt KVirtTickPeriodUs = 1000;		// the board's generic-timer tick: 1 ms
 
 // The variant is folded into the kernel image: its ROM record (built by ekern/board/aboot.cpp) points here.
@@ -57,8 +59,14 @@ static TUint Arm64DeathLog(TKernelEvent aEvent, TAny* a1, TAny*, TAny*)
 		Kern::Printf("[death] thread %O exit type %d reason %d %S", t, t->iExitType, t->iExitReason, &t->iExitCategory);
 		// SoP64: the first panic of a 32-bit thread prints the 32-bit code segment map (name, run address, size), so a
 		// user-side "PH: PANIC ... lr=" address resolves offline (once per boot: bounded)
+		static TBool sop64IpcDone;	// the last 32-bit IPC requests (xa_exec.cpp), at the first 32-bit death per boot
+		if (!sop64IpcDone && (t->iOwningProcess->iAttributes & DProcess::ESop64))
+			{
+			sop64IpcDone = ETrue;
+			Sop64IpcRingDump();
+			}
 		static TBool sop64MapDone;
-		if (!sop64MapDone && t->iExitType == EExitPanic && (t->iOwningProcess->iAttributes & DProcess::ESop64))
+		if (!sop64MapDone && (t->iOwningProcess->iAttributes & DProcess::ESop64))
 			{
 			sop64MapDone = ETrue;
 			Kern::AccessCode();
@@ -87,7 +95,18 @@ static TUint Arm64DeathLog(TKernelEvent aEvent, TAny* a1, TAny*, TAny*)
 		DeathTimer.OneShot(10);
 		}
 	else if (aEvent == EEventAddProcess)		// which process an action starts (a launcher tap)
+		{
 		Kern::Printf("[proc] new %O", (DProcess*)a1);
+		// SoP64: a new process also prints the last 32-bit IPC requests (a silent 32-bit app's pending one): start
+		// any EXE to see them (bounded: 3 per boot)
+		static TInt ipcDumps;
+		extern TInt Sop64IpcCount();
+		if (ipcDumps < 3 && Sop64IpcCount())
+			{
+			++ipcDumps;
+			Sop64IpcRingDump();
+			}
+		}
 	else if (aEvent == EEventRemoveProcess)
 		{
 		DProcess* p = (DProcess*)a1;

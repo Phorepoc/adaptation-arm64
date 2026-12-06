@@ -339,7 +339,10 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 	else if (id == GENERIC_IPI_VECTOR)	// a cross-CPU call (TGenericIPI: DetachTiedEvents, the timer queue, memory
 		generic_ipi_isr(&ss);			// model TLB shootdowns...): run the queued handlers -- nkernsmp/nkern.cpp
 	else if (id == TIMESLICE_INTID)
-		ss.iRescheduleNeededFlag = TRUE;	// the running thread's timeslice is over (2010 entry.h do_timeslice_irq; the
+		{
+		gTickPc[ss.iCpuNum & 3] = aFrame[31];	// the [busy] line's per-CPU pc: a timeslice expiring = a CPU-bound thread
+		ss.iRescheduleNeededFlag = TRUE;
+		}	// the running thread's timeslice is over (2010 entry.h do_timeslice_irq; the
 											// reschedule's SaveTimesliceTimer reads the negative count -> iTime 0)
 	else if (id == SYSTICK_INTID && ss.iCpuNum != 0)
 		{	// CPU 1's watch tick (BOARD_HAS_TICK_AP): noticing that CPU 0's tick (the board's tick hooks) stopped
@@ -403,6 +406,9 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 				kputs(" "); kputdec(best); kputs("="); kputdec(d[best]); d[best] = 0;
 				}
 			}
+			kputs(" pc");	// each CPU's interrupted pc at its last tick (a 32-bit user pc is < 4 GB: [sop64map])
+			for (TInt i = 0; i < 4 && i < TheScheduler.iNumCpus; i++)
+				{ kputs(" "); kputhex(gTickPc[i]); }
 			kputs("\n");
 			}
 		}
