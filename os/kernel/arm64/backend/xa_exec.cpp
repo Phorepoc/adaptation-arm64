@@ -464,6 +464,9 @@ static void Sop64Svc32(SA64UserFrame* aF, TUint32 imm, TUint64 esr);
 //     (and x30) to the target's translation. KErrNone = done; else the thread faults.
 extern "C" TInt Sop64XlateThreadEntry(DThread* aT, TUint32 aGuestPc, TUint32 aGuestSp, TUint64* aHostPc, TUint64* aLr) __attribute__((weak));
 extern "C" TInt Sop64XlateMiss(SA64UserFrame* aF) __attribute__((weak));
+//   Sop64XlateTrap: translated code reached a word it could not translate ("brk #<word index>"): name the guest address
+//     on the debug port (the thread then faults as before).
+extern "C" void Sop64XlateTrap(SA64UserFrame* aF, TUint64 aEsr) __attribute__((weak));
 
 extern "C" void el0_sync(SA64UserFrame* aF)
 	{
@@ -477,6 +480,12 @@ extern "C" void el0_sync(SA64UserFrame* aF)
 		}
 	if (ec != 0x15)		// not SVC64
 		{
+		if (ec == 0x3c && Sop64XlateTrap && (TheCurrentThread->iOwningProcess->iAttributes & DProcess::ESop64))
+			{
+			__asm__ __volatile__("msr daifclr, #2" : : : "memory");
+			Sop64XlateTrap(aF, esr);
+			__asm__ __volatile__("msr daifset, #2" : : : "memory");
+			}
 		UserFault(aF, esr);		// returns when the thread's own exception handler takes it
 		return;
 		}
