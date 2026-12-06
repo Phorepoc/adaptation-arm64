@@ -453,6 +453,9 @@ extern "C" void Lp64DumpUserCaller()
 		}
 	}
 
+const TUint32 KSop64XlateSvc = 0x5A64;	// SoP64: the svc of translated A32 code (= the translator's KSvcMarker)
+static void Sop64Svc32(SA64UserFrame* aF, TUint32 imm, TUint64 esr);
+
 extern "C" void el0_sync(SA64UserFrame* aF)
 	{
 	const TInt c = NKern::CurrentCpu(); LastEl0FrameC[c] = aF; LastEl0ThreadC[c] = NKern::CurrentThread(); LastEl0PcC[c] = aF->iElr; LastEl0LrC[c] = aF->iX[30];
@@ -466,6 +469,14 @@ extern "C" void el0_sync(SA64UserFrame* aF)
 	if (ec != 0x15)		// not SVC64
 		{
 		UserFault(aF, esr);		// returns when the thread's own exception handler takes it
+		return;
+		}
+	// SoP64 translated code (Phorepoc/SoP64 translator): an A32 "svc #n" became "mov w16, #n; svc #KSop64XlateSvc" -- the
+	// 32-bit exec path, the guest registers in x0-x14. Only for a 32-bit process: an LP64 thread's svc #0x5A64 is an
+	// ordinary exec call (its number is in x8).
+	if ((esr & 0xffffu) == KSop64XlateSvc && (TheCurrentThread->iOwningProcess->iAttributes & DProcess::ESop64))
+		{
+		Sop64Svc32(aF, (TUint32)aF->iX[16] & 0xffffffu, esr);
 		return;
 		}
 	const TUint32 n = (TUint32)aF->iX[8];
@@ -683,6 +694,232 @@ static TInt Sop64HalScreenInfo32(const TUintPtr* a, TUint32 aSp)
 	return KErrNone;
 	}
 
+// A 32-bit exec call: imm = the A32 svc number (native AArch32: from the instruction at ELR-4; translated code: from w16
+// of an AArch64 "svc #KSop64XlateSvc", el0_sync). The guest registers are x0-x14 of the frame either way.
+static void Sop64Svc32(SA64UserFrame* aF, TUint32 imm, TUint64 esr)
+	{
+	if (Sop64TestSvc(imm, esr))
+		return;
+	if (imm & 0x800000u)
+		{
+		const TUint32 n = imm & 0x7fffffu;
+		if (n == 0)
+			{
+			__asm__ __volatile__("msr daifclr, #2" : : : "memory");
+			NKern::WaitForAnyRequest();
+			__asm__ __volatile__("msr daifset, #2" : : : "memory");
+			return;
+			}
+		if (n == EFastExecPushTrapFrame || n == EFastExecPopTrapFrame)
+			{
+			// S7: the trap-frame list (sexec.cpp Push/PopTrapFrame) on the 32-bit TTrap: iState[16], iNext @64,
+			// iResult @68, iHandler @72 (the LP64 handlers would write the 64-bit layout). DThread::iFrame holds
+			// the 32-bit address zero-extended; the frame is read and written through the 4 GB + x alias.
+			DThread& t = *TheCurrentThread;
+			__asm__ __volatile__("msr daifclr, #2" : : : "memory");
+			if (n == EFastExecPushTrapFrame)
+				{
+				const TUint32 fr = (TUint32)aF->iX[0];
+				const TUint32 next = (TUint32)(TLinAddr)t.iFrame, handler = (TUint32)(TLinAddr)t.iTrapHandler;
+				kumemput((TAny*)Sop64UserPtr(fr + 64), &next, sizeof(next));
+				kumemput((TAny*)Sop64UserPtr(fr + 72), &handler, sizeof(handler));
+				t.iFrame = (TTrap*)(TLinAddr)fr;
+				aF->iX[0] = handler;
+				}
+			else
+				{
+				// a 32-bit User::Leave pops its TRAP frame here with the call chain still live: with KErrNoMemory in
+				// a register, the code return addresses above sp name the leave site ([sop64map]). Bounded: 6.
+				{
+				static TInt nomemDumps;
+				TBool nomem = EFalse;
+				for (TInt k = 0; k <= 12; ++k)
+					if ((TUint32)aF->iX[k] == 0xfffffffcu) nomem = ETrue;
+				// every leave (User::Leave's PopTrapFrame returns to euser.dll + 0x472c8 = 0x7fbc72c8 in this closure's
+				// load order): one compact line with the first 6 code addresses above sp. Bounded: 60 per boot.
+				static TInt leaveLines;
+				if ((TUint32)aF->iX[14] == 0x7fbc72c8u && leaveLines < 60)
+					{
+					++leaveLines;
+					const TUint32 sp = (TUint32)aF->iX[13];
+					TUint32 c[6] = {0, 0, 0, 0, 0, 0};
+					TInt n = 0;
+					for (TInt k = 0; k < 96 && n < 6; ++k)
+						{
+						TUint32 v = 0;
+						kumemget(&v, Sop64UserPtr(sp + 4 * k), sizeof(v));
+						if (v >= 0x7e000000u && v < 0x80000000u && (v < 0x7fb80000u || v >= 0x7fbe6000u))	// not euser
+							c[n++] = v;
+						}
+					Kern::Printf("[leave32] %O at %08x %08x %08x %08x %08x %08x", &t, c[0], c[1], c[2], c[3], c[4], c[5]);
+					}
+				if (nomem && nomemDumps < 6)
+					{
+					++nomemDumps;
+					const TUint32 sp = (TUint32)aF->iX[13];
+					Kern::Printf("[leave32] %O -4 pop lr %08x sp %08x", &t, (TUint)aF->iX[14], sp);
+					for (TInt k = 0; k < 96; ++k)
+						{
+						TUint32 v = 0;
+						kumemget(&v, Sop64UserPtr(sp + 4 * k), sizeof(v));
+						if ((v >= 0x00400000u && v < 0x01000000u) || (v >= 0x7e000000u && v < 0x80000000u))
+							Kern::Printf("[leave32]   sp+%03x %08x", 4 * k, v);
+						}
+					}
+				}
+				const TUint32 fr = (TUint32)(TLinAddr)t.iFrame;
+				if (fr)
+					{
+					TUint32 next = 0;
+					kumemget(&next, Sop64UserPtr(fr + 64), sizeof(next));
+					t.iFrame = (TTrap*)(TLinAddr)next;
+					}
+				aF->iX[0] = fr;
+				}
+			__asm__ __volatile__("msr daifset, #2" : : : "memory");
+			return;
+			}
+		TA64Exec f = (n < (TUint32)EpocFastExecTable[0]) ? (TA64Exec)EpocFastExecTable[n] : (TA64Exec)&InvalidFastExec;
+		aF->iX[0] = (TUint32)(*f)((TUint32)aF->iX[0], (TUint32)aF->iX[1], (TUint32)aF->iX[2], (TUint32)aF->iX[3], 0, 0, 0, 0);
+		return;
+		}
+	// S5: a slow exec. Arguments r0-r3 zero-extended; those execs.txt types as pointers/references (KSop64SlowPtrArgs,
+	// generated by sop64_execs.py) move to the 4 GB + x alias. EF_A* blocks are 32-bit words, widened (their
+	// pointer members = rung S6). The result is cut to 32 bits.
+	const TUint32 i = imm & 0x7fffffu;
+	TUint32 flags = 0;
+	TA64Exec f = (TA64Exec)EpocSlowExecTable[1];
+	if (i < (TUint32)EpocSlowExecTable[0])
+		{
+		flags = (TUint32)EpocSlowExecTable[3 + 2*i];
+		f = (TA64Exec)EpocSlowExecTable[4 + 2*i];
+		}
+	TUintPtr a[8] = { (TUint32)aF->iX[0], (TUint32)aF->iX[1], (TUint32)aF->iX[2], (TUint32)aF->iX[3], 0, 0, 0, 0 };
+	const TUint8 ptrs = (i < (TUint32)KSop64SlowExecCount) ? KSop64SlowPtrArgs[i] : 0;
+	for (TInt k = 0; k < 4; ++k)
+		if ((ptrs & (1 << k)) && a[k])
+			a[k] += KUserWindowBase;
+	TUintPtr extraArgs[8];
+	__asm__ __volatile__("msr daifclr, #2" : : : "memory");
+	if (flags & KExecFlagExtraArgMask)
+		{
+		const TInt extra = (TInt)((flags >> 26) & 7) + 1;
+		// the ARM convention (nkern/arm/vectors.cia slow_swi "addne r2, sp, #4"): the block is the caller's r4 onwards
+		// (uc_exec.cia BTrace::OutX loads r4-r6, the TIpcArgs execs ldm their struct into r4-r8), not memory at r2
+		TUint32 w[8];
+		memclr(w, sizeof(w));
+		for (TInt k = 0; k < extra && 4 + k <= 12; ++k) w[k] = (TUint32)aF->iX[4 + k];
+		for (TInt k = 0; k < extra; ++k) extraArgs[k] = w[k];
+		// S6: the 32-bit pointers inside the block. TIpcArgs (SessionSend*): iArgs[0..3] + iFlags, 3 type bits per
+		// argument, bit 2 (TIpcArgs::EFlagDes) = a descriptor pointer. SIpcCopyInfo (MessageIpcCopy): iLocalPtr.
+		if (i == KSop64ExecSessionSend || i == KSop64ExecSessionSendSync)
+			{
+			// which server a 32-bit thread calls, with which function: the last 32 are kept (Sop64IpcRingDump prints
+			// them when a 32-bit thread dies) -- the newest one of a silent 32-bit app is the request it waits on
+			{
+			TBuf<32> srv;
+			NKern::LockSystem();
+			DSession* s = (DSession*)Kern::ObjectFromHandle(TheCurrentThread, (TInt)a[0], ESession);
+			if (s && s->iServer)
+				s->iServer->Name(srv);
+			NKern::UnlockSystem();
+			Sop64IpcRecord(srv, (TInt)a[1], i == KSop64ExecSessionSendSync);
+			}
+			for (TInt k = 0; k < 4; ++k)
+				if (((w[4] >> (3 * k)) & 4) && w[k])
+					extraArgs[k] += KUserWindowBase;
+			}
+		else if (i == KSop64ExecMessageIpcCopy && w[0])
+			extraArgs[0] += KUserWindowBase;
+		a[2] = (TUintPtr)extraArgs;
+		}
+	// a 32-bit thread panicking (itself or another: ThreadKill with EExitPanic) -- the panic's lr names only euser's
+	// Panic helper; the return addresses on the 32-bit stack (words in 32-bit code: 0x00400000 EXE, 0x7e000000+ DLLs)
+	// name the caller chain ([sop64map] resolves them). Bounded: 4 panics per boot, 128 stack words.
+	// a 32-bit leave (User::Leave -> Exec::LeaveStart): the registers (the reason is in a callee-saved one) and the
+	// code return addresses on the stack, [sop64map] names them. Bounded: 6 per boot, 64 stack words.
+	// EABI leaves are C++ throws (__LEAVE_EQUALS_THROW__: no LeaveStart); the catch (XLeaveException::GetReason)
+	// calls LeaveEnd -- the reason is the exception's iR (r0 = the exception object), and the thrower's frames lie
+	// unwound below sp: their code addresses name the leave site. Bounded: 12 per boot, -4 only after the first 3.
+	if (i == KSop64ExecLeaveEnd)
+		{
+		static TInt ends;
+		TInt reason = 0;
+		kumemget(&reason, Sop64UserPtr((TUint32)aF->iX[0] + 4), sizeof(reason));	// XLeaveException::iR (after the vptr)
+		if (ends < 12 && (reason == KErrNoMemory || ends < 3))
+			{
+			++ends;
+			const TUint32 sp = (TUint32)aF->iX[13];
+			Kern::Printf("[leave32] %O caught %d (exc %08x) lr %08x sp %08x", TheCurrentThread, reason,
+				(TUint)aF->iX[0], (TUint)aF->iX[14], sp);
+			for (TInt k = -256; reason == KErrNoMemory && k < 0; ++k)
+				{
+				TUint32 v = 0;
+				kumemget(&v, Sop64UserPtr(sp + 4 * k), sizeof(v));
+				if ((v >= 0x00400000u && v < 0x01000000u) || (v >= 0x7e000000u && v < 0x80000000u))
+					Kern::Printf("[leave32]   sp-%03x %08x", -4 * k, v);
+				}
+			}
+		}
+	if (i == KSop64ExecLeaveStart)
+		{
+		static TInt leaves;
+		TBool nomem = EFalse;
+		for (TInt k = 0; k <= 8; ++k)
+			if ((TUint32)aF->iX[k] == 0xfffffffcu) nomem = ETrue;	// KErrNoMemory in a register
+		if (leaves < 40 && (nomem || leaves < 4))
+			{
+			++leaves;
+			const TUint32 sp = (TUint32)aF->iX[13];
+			Kern::Printf("[leave32] %O r0 %08x r4 %08x r5 %08x r6 %08x r7 %08x lr %08x sp %08x", TheCurrentThread,
+				(TUint)aF->iX[0], (TUint)aF->iX[4], (TUint)aF->iX[5], (TUint)aF->iX[6], (TUint)aF->iX[7],
+				(TUint)aF->iX[14], sp);
+			for (TInt k = 0; nomem && k < 64; ++k)
+				{
+				TUint32 v = 0;
+				kumemget(&v, Sop64UserPtr(sp + 4 * k), sizeof(v));
+				if ((v >= 0x00400000u && v < 0x01000000u) || (v >= 0x7e000000u && v < 0x80000000u))
+					Kern::Printf("[leave32]   sp+%03x %08x", 4 * k, v);
+				}
+			}
+		}
+	if (i == KSop64ExecThreadKill && (TInt)a[1] == EExitPanic)
+		{
+		static TInt dumps;
+		if (dumps < 4)
+			{
+			++dumps;
+			const TUint32 sp = (TUint32)aF->iX[13];
+			Kern::Printf("[sop64] panic stack sp %08x lr %08x", sp, (TUint)aF->iX[14]);
+			for (TInt k = 0; k < 128; ++k)
+				{
+				TUint32 v = 0;
+				kumemget(&v, Sop64UserPtr(sp + 4 * k), sizeof(v));
+				if ((v >= 0x00400000u && v < 0x01000000u) || (v >= 0x7e000000u && v < 0x80000000u))
+					Kern::Printf("[sop64]   sp+%03x %08x", 4 * k, v);
+				}
+			}
+		}
+	if (i == KSop64ExecHalFunction && ((TInt)a[0] & 0xffff) == EHalGroupDisplay && (TInt)a[1] == EDisplayHalScreenInfo && a[2])
+		{
+		aF->iX[0] = (TUint32)Sop64HalScreenInfo32(a, (TUint32)aF->iX[13]);
+		__asm__ __volatile__("msr daifset, #2" : : : "memory");
+		return;
+		}
+	if (flags & KExecFlagClaim)
+		NKern::LockSystem();
+	if (flags & KExecFlagPreprocess)
+		Arm64Preprocess(a, flags);
+	TUintPtr r = (*f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+	if (flags & KExecFlagRelease)
+		NKern::UnlockSystem();
+	__asm__ __volatile__("msr daifset, #2" : : : "memory");
+	static TInt shown;
+	if (shown < 16) { ++shown; Kern::Printf("[sop64] slow exec %d (%08x %08x) -> %08x", i, (TUint)a[0], (TUint)a[1], (TUint)r); }
+	aF->iX[0] = (TUint32)r;
+	return;
+	}
+
 extern "C" void el0_sync32(SA64UserFrame* aF)
 	{
 	TUint64 esr; __asm__ __volatile__("mrs %0, esr_el1" : "=r"(esr));
@@ -696,226 +933,7 @@ extern "C" void el0_sync32(SA64UserFrame* aF)
 		{
 		TUint32 insn = 0;
 		kumemget(&insn, Sop64UserPtr((TUint32)aF->iElr - 4), sizeof(insn));
-		const TUint32 imm = insn & 0xffffffu;
-		if (Sop64TestSvc(imm, esr))
-			return;
-		if (imm & 0x800000u)
-			{
-			const TUint32 n = imm & 0x7fffffu;
-			if (n == 0)
-				{
-				__asm__ __volatile__("msr daifclr, #2" : : : "memory");
-				NKern::WaitForAnyRequest();
-				__asm__ __volatile__("msr daifset, #2" : : : "memory");
-				return;
-				}
-			if (n == EFastExecPushTrapFrame || n == EFastExecPopTrapFrame)
-				{
-				// S7: the trap-frame list (sexec.cpp Push/PopTrapFrame) on the 32-bit TTrap: iState[16], iNext @64,
-				// iResult @68, iHandler @72 (the LP64 handlers would write the 64-bit layout). DThread::iFrame holds
-				// the 32-bit address zero-extended; the frame is read and written through the 4 GB + x alias.
-				DThread& t = *TheCurrentThread;
-				__asm__ __volatile__("msr daifclr, #2" : : : "memory");
-				if (n == EFastExecPushTrapFrame)
-					{
-					const TUint32 fr = (TUint32)aF->iX[0];
-					const TUint32 next = (TUint32)(TLinAddr)t.iFrame, handler = (TUint32)(TLinAddr)t.iTrapHandler;
-					kumemput((TAny*)Sop64UserPtr(fr + 64), &next, sizeof(next));
-					kumemput((TAny*)Sop64UserPtr(fr + 72), &handler, sizeof(handler));
-					t.iFrame = (TTrap*)(TLinAddr)fr;
-					aF->iX[0] = handler;
-					}
-				else
-					{
-					// a 32-bit User::Leave pops its TRAP frame here with the call chain still live: with KErrNoMemory in
-					// a register, the code return addresses above sp name the leave site ([sop64map]). Bounded: 6.
-					{
-					static TInt nomemDumps;
-					TBool nomem = EFalse;
-					for (TInt k = 0; k <= 12; ++k)
-						if ((TUint32)aF->iX[k] == 0xfffffffcu) nomem = ETrue;
-					// every leave (User::Leave's PopTrapFrame returns to euser.dll + 0x472c8 = 0x7fbc72c8 in this closure's
-					// load order): one compact line with the first 6 code addresses above sp. Bounded: 60 per boot.
-					static TInt leaveLines;
-					if ((TUint32)aF->iX[14] == 0x7fbc72c8u && leaveLines < 60)
-						{
-						++leaveLines;
-						const TUint32 sp = (TUint32)aF->iX[13];
-						TUint32 c[6] = {0, 0, 0, 0, 0, 0};
-						TInt n = 0;
-						for (TInt k = 0; k < 96 && n < 6; ++k)
-							{
-							TUint32 v = 0;
-							kumemget(&v, Sop64UserPtr(sp + 4 * k), sizeof(v));
-							if (v >= 0x7e000000u && v < 0x80000000u && (v < 0x7fb80000u || v >= 0x7fbe6000u))	// not euser
-								c[n++] = v;
-							}
-						Kern::Printf("[leave32] %O at %08x %08x %08x %08x %08x %08x", &t, c[0], c[1], c[2], c[3], c[4], c[5]);
-						}
-					if (nomem && nomemDumps < 6)
-						{
-						++nomemDumps;
-						const TUint32 sp = (TUint32)aF->iX[13];
-						Kern::Printf("[leave32] %O -4 pop lr %08x sp %08x", &t, (TUint)aF->iX[14], sp);
-						for (TInt k = 0; k < 96; ++k)
-							{
-							TUint32 v = 0;
-							kumemget(&v, Sop64UserPtr(sp + 4 * k), sizeof(v));
-							if ((v >= 0x00400000u && v < 0x01000000u) || (v >= 0x7e000000u && v < 0x80000000u))
-								Kern::Printf("[leave32]   sp+%03x %08x", 4 * k, v);
-							}
-						}
-					}
-					const TUint32 fr = (TUint32)(TLinAddr)t.iFrame;
-					if (fr)
-						{
-						TUint32 next = 0;
-						kumemget(&next, Sop64UserPtr(fr + 64), sizeof(next));
-						t.iFrame = (TTrap*)(TLinAddr)next;
-						}
-					aF->iX[0] = fr;
-					}
-				__asm__ __volatile__("msr daifset, #2" : : : "memory");
-				return;
-				}
-			TA64Exec f = (n < (TUint32)EpocFastExecTable[0]) ? (TA64Exec)EpocFastExecTable[n] : (TA64Exec)&InvalidFastExec;
-			aF->iX[0] = (TUint32)(*f)((TUint32)aF->iX[0], (TUint32)aF->iX[1], (TUint32)aF->iX[2], (TUint32)aF->iX[3], 0, 0, 0, 0);
-			return;
-			}
-		// S5: a slow exec. Arguments r0-r3 zero-extended; those execs.txt types as pointers/references (KSop64SlowPtrArgs,
-		// generated by sop64_execs.py) move to the 4 GB + x alias. EF_A* blocks are 32-bit words, widened (their
-		// pointer members = rung S6). The result is cut to 32 bits.
-		const TUint32 i = imm & 0x7fffffu;
-		TUint32 flags = 0;
-		TA64Exec f = (TA64Exec)EpocSlowExecTable[1];
-		if (i < (TUint32)EpocSlowExecTable[0])
-			{
-			flags = (TUint32)EpocSlowExecTable[3 + 2*i];
-			f = (TA64Exec)EpocSlowExecTable[4 + 2*i];
-			}
-		TUintPtr a[8] = { (TUint32)aF->iX[0], (TUint32)aF->iX[1], (TUint32)aF->iX[2], (TUint32)aF->iX[3], 0, 0, 0, 0 };
-		const TUint8 ptrs = (i < (TUint32)KSop64SlowExecCount) ? KSop64SlowPtrArgs[i] : 0;
-		for (TInt k = 0; k < 4; ++k)
-			if ((ptrs & (1 << k)) && a[k])
-				a[k] += KUserWindowBase;
-		TUintPtr extraArgs[8];
-		__asm__ __volatile__("msr daifclr, #2" : : : "memory");
-		if (flags & KExecFlagExtraArgMask)
-			{
-			const TInt extra = (TInt)((flags >> 26) & 7) + 1;
-			// the ARM convention (nkern/arm/vectors.cia slow_swi "addne r2, sp, #4"): the block is the caller's r4 onwards
-			// (uc_exec.cia BTrace::OutX loads r4-r6, the TIpcArgs execs ldm their struct into r4-r8), not memory at r2
-			TUint32 w[8];
-			memclr(w, sizeof(w));
-			for (TInt k = 0; k < extra && 4 + k <= 12; ++k) w[k] = (TUint32)aF->iX[4 + k];
-			for (TInt k = 0; k < extra; ++k) extraArgs[k] = w[k];
-			// S6: the 32-bit pointers inside the block. TIpcArgs (SessionSend*): iArgs[0..3] + iFlags, 3 type bits per
-			// argument, bit 2 (TIpcArgs::EFlagDes) = a descriptor pointer. SIpcCopyInfo (MessageIpcCopy): iLocalPtr.
-			if (i == KSop64ExecSessionSend || i == KSop64ExecSessionSendSync)
-				{
-				// which server a 32-bit thread calls, with which function: the last 32 are kept (Sop64IpcRingDump prints
-				// them when a 32-bit thread dies) -- the newest one of a silent 32-bit app is the request it waits on
-				{
-				TBuf<32> srv;
-				NKern::LockSystem();
-				DSession* s = (DSession*)Kern::ObjectFromHandle(TheCurrentThread, (TInt)a[0], ESession);
-				if (s && s->iServer)
-					s->iServer->Name(srv);
-				NKern::UnlockSystem();
-				Sop64IpcRecord(srv, (TInt)a[1], i == KSop64ExecSessionSendSync);
-				}
-				for (TInt k = 0; k < 4; ++k)
-					if (((w[4] >> (3 * k)) & 4) && w[k])
-						extraArgs[k] += KUserWindowBase;
-				}
-			else if (i == KSop64ExecMessageIpcCopy && w[0])
-				extraArgs[0] += KUserWindowBase;
-			a[2] = (TUintPtr)extraArgs;
-			}
-		// a 32-bit thread panicking (itself or another: ThreadKill with EExitPanic) -- the panic's lr names only euser's
-		// Panic helper; the return addresses on the 32-bit stack (words in 32-bit code: 0x00400000 EXE, 0x7e000000+ DLLs)
-		// name the caller chain ([sop64map] resolves them). Bounded: 4 panics per boot, 128 stack words.
-		// a 32-bit leave (User::Leave -> Exec::LeaveStart): the registers (the reason is in a callee-saved one) and the
-		// code return addresses on the stack, [sop64map] names them. Bounded: 6 per boot, 64 stack words.
-		// EABI leaves are C++ throws (__LEAVE_EQUALS_THROW__: no LeaveStart); the catch (XLeaveException::GetReason)
-		// calls LeaveEnd -- the reason is the exception's iR (r0 = the exception object), and the thrower's frames lie
-		// unwound below sp: their code addresses name the leave site. Bounded: 12 per boot, -4 only after the first 3.
-		if (i == KSop64ExecLeaveEnd)
-			{
-			static TInt ends;
-			TInt reason = 0;
-			kumemget(&reason, Sop64UserPtr((TUint32)aF->iX[0] + 4), sizeof(reason));	// XLeaveException::iR (after the vptr)
-			if (ends < 12 && (reason == KErrNoMemory || ends < 3))
-				{
-				++ends;
-				const TUint32 sp = (TUint32)aF->iX[13];
-				Kern::Printf("[leave32] %O caught %d (exc %08x) lr %08x sp %08x", TheCurrentThread, reason,
-					(TUint)aF->iX[0], (TUint)aF->iX[14], sp);
-				for (TInt k = -256; reason == KErrNoMemory && k < 0; ++k)
-					{
-					TUint32 v = 0;
-					kumemget(&v, Sop64UserPtr(sp + 4 * k), sizeof(v));
-					if ((v >= 0x00400000u && v < 0x01000000u) || (v >= 0x7e000000u && v < 0x80000000u))
-						Kern::Printf("[leave32]   sp-%03x %08x", -4 * k, v);
-					}
-				}
-			}
-		if (i == KSop64ExecLeaveStart)
-			{
-			static TInt leaves;
-			TBool nomem = EFalse;
-			for (TInt k = 0; k <= 8; ++k)
-				if ((TUint32)aF->iX[k] == 0xfffffffcu) nomem = ETrue;	// KErrNoMemory in a register
-			if (leaves < 40 && (nomem || leaves < 4))
-				{
-				++leaves;
-				const TUint32 sp = (TUint32)aF->iX[13];
-				Kern::Printf("[leave32] %O r0 %08x r4 %08x r5 %08x r6 %08x r7 %08x lr %08x sp %08x", TheCurrentThread,
-					(TUint)aF->iX[0], (TUint)aF->iX[4], (TUint)aF->iX[5], (TUint)aF->iX[6], (TUint)aF->iX[7],
-					(TUint)aF->iX[14], sp);
-				for (TInt k = 0; nomem && k < 64; ++k)
-					{
-					TUint32 v = 0;
-					kumemget(&v, Sop64UserPtr(sp + 4 * k), sizeof(v));
-					if ((v >= 0x00400000u && v < 0x01000000u) || (v >= 0x7e000000u && v < 0x80000000u))
-						Kern::Printf("[leave32]   sp+%03x %08x", 4 * k, v);
-					}
-				}
-			}
-		if (i == KSop64ExecThreadKill && (TInt)a[1] == EExitPanic)
-			{
-			static TInt dumps;
-			if (dumps < 4)
-				{
-				++dumps;
-				const TUint32 sp = (TUint32)aF->iX[13];
-				Kern::Printf("[sop64] panic stack sp %08x lr %08x", sp, (TUint)aF->iX[14]);
-				for (TInt k = 0; k < 128; ++k)
-					{
-					TUint32 v = 0;
-					kumemget(&v, Sop64UserPtr(sp + 4 * k), sizeof(v));
-					if ((v >= 0x00400000u && v < 0x01000000u) || (v >= 0x7e000000u && v < 0x80000000u))
-						Kern::Printf("[sop64]   sp+%03x %08x", 4 * k, v);
-					}
-				}
-			}
-		if (i == KSop64ExecHalFunction && ((TInt)a[0] & 0xffff) == EHalGroupDisplay && (TInt)a[1] == EDisplayHalScreenInfo && a[2])
-			{
-			aF->iX[0] = (TUint32)Sop64HalScreenInfo32(a, (TUint32)aF->iX[13]);
-			__asm__ __volatile__("msr daifset, #2" : : : "memory");
-			return;
-			}
-		if (flags & KExecFlagClaim)
-			NKern::LockSystem();
-		if (flags & KExecFlagPreprocess)
-			Arm64Preprocess(a, flags);
-		TUintPtr r = (*f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
-		if (flags & KExecFlagRelease)
-			NKern::UnlockSystem();
-		__asm__ __volatile__("msr daifset, #2" : : : "memory");
-		static TInt shown;
-		if (shown < 16) { ++shown; Kern::Printf("[sop64] slow exec %d (%08x %08x) -> %08x", i, (TUint)a[0], (TUint)a[1], (TUint)r); }
-		aF->iX[0] = (TUint32)r;
+		Sop64Svc32(aF, insn & 0xffffffu, esr);
 		return;
 		}
 	if (Sop64TestSvc(0xffffffffu, esr))	// the S2 test ends on anything else (reports it)
