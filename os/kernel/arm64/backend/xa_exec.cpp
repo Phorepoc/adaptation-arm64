@@ -727,6 +727,9 @@ static void Sop64Svc32(SA64UserFrame* aF, TUint32 imm, TUint64 esr)
 	{
 	if (Sop64TestSvc(imm, esr))
 		return;
+	if ((imm & 0x800000u) ? (imm & 0x7fffffu) >= (TUint32)EpocFastExecTable[0] : imm >= (TUint32)EpocSlowExecTable[0])
+		Kern::Printf("[sop64] invalid exec %06x: pc %lx lr %08x sp %08x x16 %lx (esr %lx)", imm, (unsigned long)aF->iElr,
+			(TUint)aF->iX[14], (TUint)aF->iX[13], (unsigned long)aF->iX[16], (unsigned long)esr);
 	if (imm & 0x800000u)
 		{
 		const TUint32 n = imm & 0x7fffffu;
