@@ -677,6 +677,26 @@ extern "C" void el0_sync32(SA64UserFrame* aF)
 				extraArgs[0] += KUserWindowBase;
 			a[2] = (TUintPtr)extraArgs;
 			}
+		// a 32-bit thread panicking (itself or another: ThreadKill with EExitPanic) -- the panic's lr names only euser's
+		// Panic helper; the return addresses on the 32-bit stack (words in 32-bit code: 0x00400000 EXE, 0x7e000000+ DLLs)
+		// name the caller chain ([sop64map] resolves them). Bounded: 4 panics per boot, 128 stack words.
+		if (i == KSop64ExecThreadKill && (TInt)a[1] == EExitPanic)
+			{
+			static TInt dumps;
+			if (dumps < 4)
+				{
+				++dumps;
+				const TUint32 sp = (TUint32)aF->iX[13];
+				Kern::Printf("[sop64] panic stack sp %08x lr %08x", sp, (TUint)aF->iX[14]);
+				for (TInt k = 0; k < 128; ++k)
+					{
+					TUint32 v = 0;
+					kumemget(&v, Sop64UserPtr(sp + 4 * k), sizeof(v));
+					if ((v >= 0x00400000u && v < 0x01000000u) || (v >= 0x7e000000u && v < 0x80000000u))
+						Kern::Printf("[sop64]   sp+%03x %08x", 4 * k, v);
+					}
+				}
+			}
 		if (flags & KExecFlagClaim)
 			NKern::LockSystem();
 		if (flags & KExecFlagPreprocess)

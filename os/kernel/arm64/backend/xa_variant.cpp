@@ -55,6 +55,22 @@ static TUint Arm64DeathLog(TKernelEvent aEvent, TAny* a1, TAny*, TAny*)
 		{
 		DThread* t = (DThread*)a1;
 		Kern::Printf("[death] thread %O exit type %d reason %d %S", t, t->iExitType, t->iExitReason, &t->iExitCategory);
+		// SoP64: the first panic of a 32-bit thread prints the 32-bit code segment map (name, run address, size), so a
+		// user-side "PH: PANIC ... lr=" address resolves offline (once per boot: bounded)
+		static TBool sop64MapDone;
+		if (!sop64MapDone && t->iExitType == EExitPanic && (t->iOwningProcess->iAttributes & DProcess::ESop64))
+			{
+			sop64MapDone = ETrue;
+			Kern::AccessCode();
+			SDblQueLink* anchor = &DCodeSeg::GlobalList.iA;
+			for (SDblQueLink* l = anchor->iNext; l != anchor; l = l->iNext)
+				{
+				DCodeSeg* s = _LOFF(l, DCodeSeg, iLink);
+				if (s->iAttr & KCodeSegAttSop64)
+					Kern::Printf("[sop64map] %08x %06x %S", (TUint)s->iRunAddress, (TUint)s->iSize, &s->iRootName);
+				}
+			Kern::EndAccessCode();
+			}
 		if (!DeathDfc.iDfcQ)
 			DeathDfc.SetDfcQ(Kern::SvMsgQue());
 		DProcess* p = t->iOwningProcess;
