@@ -88,3 +88,40 @@ void Sop64S2Test()
 		Kern::Printf("[sop64] S2 FAIL: result %d after %u svcs, ESR %08x%08x", (TInt)r, S2Svcs,
 			(TUint)(S2Esr >> 32), (TUint)S2Esr);
 	}
+
+// SoP64: what this SoC offers 32-bit apps, published for user side (A::Init3, after the P&S init). Category = the system
+// category, keys in Phorepoc's developer-menu range (core src/phedevmenu/phedevmenu.h has the same numbers):
+//   KSop64CapsKey  (read-only)  bit 0 = native AArch32 at EL0 (ID_AA64PFR0_EL1.EL0 = 2), bit 1 = translation available
+//   KSop64ModeKey  (WriteDeviceData)  0 Auto, 1 Native, 2 Translate -- the developer menu's "32-bit apps" choice, which
+//                                     the loader reads per process; set from CenRep at boot (core PowerStatePlugin)
+// The probe reads the boot CPU only; Phorepoc's SoCs so far have the same EL0 support on every core.
+const TInt KSop64CapsKey = 0xE7015A64;
+const TInt KSop64ModeKey = 0xE7015A65;
+const TUint KSop64CapNative = 1;
+
+void Sop64Publish()
+	{
+	TUint64 pfr0;
+	__asm__ __volatile__("mrs %0, id_aa64pfr0_el1" : "=r"(pfr0));
+	const TInt caps = ((pfr0 & 0xF) == 2) ? KSop64CapNative : 0;
+	_LIT_SECURITY_POLICY_PASS(KPass);
+	_LIT_SECURITY_POLICY_FAIL(KFail);
+	_LIT_SECURITY_POLICY_C1(KWriteDev, ECapabilityWriteDeviceData);
+	const TUid cat = { KUidSystemCategoryValue };
+	RPropertyRef p;
+	TInt r = p.Attach(cat, KSop64CapsKey);
+	if (r == KErrNone)
+		{
+		r = p.Define(RProperty::EInt, KPass, KFail);
+		if (r == KErrNone || r == KErrAlreadyExists)
+			r = p.Set(caps);
+		p.Close();
+		}
+	TInt r2 = p.Attach(cat, KSop64ModeKey);
+	if (r2 == KErrNone)
+		{
+		r2 = p.Define(RProperty::EInt, KPass, KWriteDev);
+		p.Close();
+		}
+	Kern::Printf("[sop64] caps %d (native AArch32 %s), mode property %d %d", caps, caps ? "yes" : "no", r, r2);
+	}

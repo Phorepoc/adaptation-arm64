@@ -207,6 +207,8 @@ void A::Init3()
 	Arm64_RamAbove4GCheck();
 	extern void Sop64S2Test();		// xa_sop64.cpp: SoP64 rung S2, a loop in AArch32 EL0
 	Sop64S2Test();
+	extern void Sop64Publish();		// xa_sop64.cpp: what the SoC offers 32-bit apps (P&S, the developer menu)
+	Sop64Publish();
 	DummyMsgQ.SetDfcQ(K::DfcQ0);
 	DummyMsgQ.Receive();
 	}
