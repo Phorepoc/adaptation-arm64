@@ -707,6 +707,24 @@ extern "C" void el0_sync32(SA64UserFrame* aF)
 			(TUint)aF->iX[4], (TUint)aF->iX[5], (TUint)aF->iX[6], (TUint)aF->iX[7], (TUint)aF->iX[8]);
 		Kern::Printf("[sop64]   r9 %08x r10 %08x r11 %08x r12 %08x sp %08x cpsr %08x", (TUint)aF->iX[9], (TUint)aF->iX[10],
 			(TUint)aF->iX[11], (TUint)aF->iX[12], (TUint)aF->iX[13], (TUint)aF->iSpsr);
+		// which 32-bit image holds pc / lr (RAM code has no load map in the log): code segment + offset from its run address
+		const TUint32 where[2] = { (TUint32)aF->iElr, (TUint32)aF->iX[14] };
+		Kern::AccessCode();
+		for (TInt i = 0; i < 2; i++)
+			{
+			DCodeSeg* s = Kern::CodeSegFromAddress((TLinAddr)where[i], TheCurrentThread->iOwningProcess);
+			TLinAddr a = (TLinAddr)where[i];
+			if (!s)
+				{
+				a = (TLinAddr)Sop64UserPtr(where[i]);
+				s = Kern::CodeSegFromAddress(a, TheCurrentThread->iOwningProcess);
+				}
+			if (s)
+				Kern::Printf("[sop64]   %s %08x = %S + 0x%x", i ? "lr" : "pc", where[i], &s->iRootName, (TUint)(a - s->iRunAddress));
+			else
+				Kern::Printf("[sop64]   %s %08x = no code segment", i ? "lr" : "pc", where[i]);
+			}
+		Kern::EndAccessCode();
 		}
 	}
 	UserFault(aF, esr);
