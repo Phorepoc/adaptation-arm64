@@ -97,13 +97,15 @@ void Sop64S2Test()
 // The probe reads the boot CPU only; Phorepoc's SoCs so far have the same EL0 support on every core.
 const TInt KSop64CapsKey = 0xE7015A64;
 const TInt KSop64ModeKey = 0xE7015A65;
-const TUint KSop64CapNative = 1;
+const TUint KSop64CapNative = 1, KSop64CapTranslate = 2;
+// the translator addon (xa_exec.cpp hooks): linked in = translation is offered
+extern "C" TInt Sop64XlateThreadEntry(DThread* aT, TUint32 aGuestPc, TUint32 aGuestSp, TUint64* aHostPc, TUint64* aLr) __attribute__((weak));
 
 void Sop64Publish()
 	{
 	TUint64 pfr0;
 	__asm__ __volatile__("mrs %0, id_aa64pfr0_el1" : "=r"(pfr0));
-	const TInt caps = ((pfr0 & 0xF) == 2) ? KSop64CapNative : 0;
+	const TInt caps = (((pfr0 & 0xF) == 2) ? KSop64CapNative : 0) | (Sop64XlateThreadEntry ? KSop64CapTranslate : 0);
 	_LIT_SECURITY_POLICY_PASS(KPass);
 	_LIT_SECURITY_POLICY_FAIL(KFail);
 	_LIT_SECURITY_POLICY_C1(KWriteDev, ECapabilityWriteDeviceData);
