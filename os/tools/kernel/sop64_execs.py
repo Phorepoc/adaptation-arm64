@@ -58,7 +58,7 @@ def main():
         for i in range(0, count, 16):
             f.write('\t' + ', '.join('0x%x' % v for v in masks[i:i + 16]) + ',\n')
         f.write('\t};\n')
-        for name in ('SessionSend', 'SessionSendSync', 'MessageIpcCopy', 'ThreadKill', 'LeaveStart', 'LeaveEnd'):  # EF_A* blocks with 32-bit pointers; ThreadKill = the panic stack dump; LeaveStart = the leave trace
+        for name in ('SessionSend', 'SessionSendSync', 'MessageIpcCopy', 'ThreadKill', 'LeaveStart', 'LeaveEnd', 'HalFunction'):  # EF_A* blocks with 32-bit pointers; ThreadKill = the panic stack dump; LeaveStart = the leave trace; HalFunction = 32-bit HAL structure layouts
             f.write('const TUint32 KSop64Exec%s = %d;\n' % (name, nums[name]))
     print('sop64_execs: %d slow execs, %d with pointer arguments' % (count, sum(1 for v in masks if v)))
 

@@ -634,6 +634,55 @@ static inline const TAny* Sop64UserPtr(TUint32 aAddr)
 	DProcess* p = TheCurrentThread->iOwningProcess;
 	return (const TAny*)(TLinAddr)((p && (p->iAttributes & DProcess::ESop64)) ? (TUint64)aAddr + KUserWindowBase : (TUint64)aAddr);
 	}	// xa_sop64.cpp: the S2 test's svc (it may not return)
+// SoP64: HAL structures that hold pointers have another layout for a 32-bit caller. UserSvr::ScreenInfo (HAL display group,
+// EDisplayHalScreenInfo) fills a TScreenInfoV01 {TBool, TAny*, TBool, TAny*, TSize}: 24 bytes for a 32-bit app, 40 for the
+// LP64 kernel, so the cut copy put the upper half of iWindowHandle where the app reads iScreenAddress (SkyForce Reloaded
+// blits to the screen memory it names). The HAL fills an LP64 package (an EBuf header is 8 bytes in both layouts) and
+// the 32-bit structure is written to the caller's descriptor (TBuf8/TPckgBuf, or a 32-bit TPtr8). A pointer of the user
+// window (4 GB + x) is x for the 32-bit process (the S3 alias), so the addresses are cut to 32 bits.
+static TInt Sop64HalScreenInfo32(const TUintPtr* a, TUint32 aSp)
+	{
+	// the HAL writes its package with user-access checks: an LP64 TPckgBuf<TScreenInfoV01> in the caller's memory, below
+	// its 32-bit stack pointer (free stack), read back here
+	TPckgBuf<TScreenInfoV01> si;
+	const TUint32 tmp32 = (aSp - 256) & ~7u;
+	TAny* const tmp = (TAny*)Sop64UserPtr(tmp32);
+	const TUint32 hdr[2] = { (3u << 28) | 0u, (TUint32)sizeof(TScreenInfoV01) };	// EBuf, length 0, max = the LP64 size
+	kumemput(tmp, hdr, sizeof(hdr));
+	const TInt r = Kern::HalFunction((TInt)a[0], (TInt)a[1], tmp, (TAny*)a[3]);
+	if (r != KErrNone)
+		return r;
+	kumemget((TAny*)&si, tmp, sizeof(si));
+	TUint32 h[3] = {0, 0, 0};
+	kumemget(h, (const TAny*)a[2], 8);
+	const TUint type = h[0] >> 28;
+	TLinAddr data;
+	if (type == 3)			// EBuf: [type|length] [max] data
+		data = a[2] + 8;
+	else if (type == 2)		// EPtr (32-bit): [type|length] [max] [pointer]
+		{
+		kumemget(&h[2], (const TAny*)(a[2] + 8), 4);
+		data = (TLinAddr)Sop64UserPtr(h[2]);
+		}
+	else
+		return KErrBadDescriptor;
+	const TUint32 s32[6] = { (TUint32)si().iWindowHandleValid, (TUint32)(TLinAddr)si().iWindowHandle,
+		(TUint32)si().iScreenAddressValid, (TUint32)(TLinAddr)si().iScreenAddress,
+		(TUint32)si().iScreenSize.iWidth, (TUint32)si().iScreenSize.iHeight };
+	const TInt n = Min((TInt)h[1], (TInt)sizeof(s32));
+	kumemput((TAny*)data, s32, n);
+	h[0] = (type << 28) | (TUint32)n;
+	kumemput((TAny*)a[2], h, 4);
+	static TInt shown;
+	if (shown < 2)
+		{
+		++shown;
+		Kern::Printf("[sop64] ScreenInfo32 address %08x%08x -> %08x (%dx%d)", (TUint)((TUint64)(TLinAddr)si().iScreenAddress >> 32),
+			(TUint)(TLinAddr)si().iScreenAddress, s32[3], s32[4], s32[5]);
+		}
+	return KErrNone;
+	}
+
 extern "C" void el0_sync32(SA64UserFrame* aF)
 	{
 	TUint64 esr; __asm__ __volatile__("mrs %0, esr_el1" : "=r"(esr));
@@ -849,6 +898,12 @@ extern "C" void el0_sync32(SA64UserFrame* aF)
 						Kern::Printf("[sop64]   sp+%03x %08x", 4 * k, v);
 					}
 				}
+			}
+		if (i == KSop64ExecHalFunction && ((TInt)a[0] & 0xffff) == EHalGroupDisplay && (TInt)a[1] == EDisplayHalScreenInfo && a[2])
+			{
+			aF->iX[0] = (TUint32)Sop64HalScreenInfo32(a, (TUint32)aF->iX[13]);
+			__asm__ __volatile__("msr daifset, #2" : : : "memory");
+			return;
 			}
 		if (flags & KExecFlagClaim)
 			NKern::LockSystem();
