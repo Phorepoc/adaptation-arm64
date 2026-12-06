@@ -1076,6 +1076,7 @@ void Arm64_EnterUser(DThread* aT, SThreadCreateInfo& aInfo)
 			Kern::Printf("[sop64] enter translated pc %08x -> %lx sp %08x", (TUint)pc, (unsigned long)hpc, (TUint)(TLinAddr)usp);
 			spsr = 0;
 			pc = hpc;
+			rPc = hpc;		// (rPc took pc above, before this block)
 			lr = hlr;
 			}
 		else
