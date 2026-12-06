@@ -203,15 +203,17 @@ el0_return:
  * already treats x0-x18 as clobbered and x19-x28 are kept by the C handler. Only x18, x29 and x30 are saved and
  * ELR/SPSR/SP_EL0/TPIDR_EL0 stay in their registers: the full 288-byte frame cost every User::Heap / FastCounter
  * call. When request completions are queued, the full frame is written after the call (x1-x17 are dead by the call
- * contract) and the normal return runs them. Everything else (slow execs, WaitForAnyRequest, the FP trap, faults)
- * takes the full frame as before. */
+ * contract) and the normal return runs them. Everything else (slow execs, WaitForAnyRequest, the FP trap, faults,
+ * an svc with a non-zero immediate) takes the full frame as before. */
 sync_el0:
     sub     sp, sp, #288
     stp     x16, x17, [sp, #128]
-    mrs     x16, esr_el1
-    ubfx    x16, x16, #26, #6
+    mrs     x17, esr_el1
+    ubfx    x16, x17, #26, #6
     cmp     x16, #0x15
     b.ne    2f
+    tst     x17, #0xffff                /* only svc #0 (the LP64 stubs): SoP64's translated A32 code uses svc #0x5A64 */
+    b.ne    2f                          /* with an arbitrary guest r8 in w8 -- never a fast exec number */
     tbnz    w8, #31, 2f
     cbz     w8, 2f
     str     x18, [sp, #144]
