@@ -421,8 +421,37 @@ static SA64UserFrame* volatile LastEl0FrameC[KMaxCpus];
 static NThread* volatile LastEl0ThreadC[KMaxCpus];
 static TUint64 LastEl0PcC[KMaxCpus], LastEl0LrC[KMaxCpus];	// copied at entry: the exit dump never reads another thread's frame/DThread (review 2026-11-27)
 extern "C" void Lp64RomWhere(const char* aWhat, TUint64 aAddr) __attribute__((weak));
+// SoP64: the last 32-bit slow execs (thread, exec number, r0, r1), for the exit print: a 32-bit thread panicked
+// KERN-EXEC 0 (a bad handle) inside an exec has no LP64 EL0 frame to show
+struct SSop64ExecRec { NThread* iThread; TUint32 iExec; TUint32 iA0; TUint32 iA1; TUint32 iPc; TUint32 iLr; };
+static const TInt KSop64ExecRing = 2048;
+static SSop64ExecRec Sop64ExecRing[KSop64ExecRing];
+static TUint32 Sop64ExecNext;
+static void Sop64ExecRecord(TUint32 aExec, TUint32 aA0, TUint32 aA1, TUint32 aPc = 0, TUint32 aLr = 0)
+	{
+	const TUint32 n = __e32_atomic_add_ord32(&Sop64ExecNext, 1) % KSop64ExecRing;
+	SSop64ExecRec& r = Sop64ExecRing[n];
+	r.iThread = NKern::CurrentThread(); r.iExec = aExec; r.iA0 = aA0; r.iA1 = aA1; r.iPc = aPc; r.iLr = aLr;
+	}
+static void Sop64ExecDump()
+	{
+	NThread* me = NKern::CurrentThread();
+	const TUint32 end = Sop64ExecNext;
+	TInt shown = 0;
+	for (TUint32 k = 1; k <= (TUint32)KSop64ExecRing && shown < 48; ++k)
+		{
+		const SSop64ExecRec& r = Sop64ExecRing[(end - k) % KSop64ExecRing];
+		if (r.iThread == me)
+			{
+			Kern::Printf("  [exit] 32-bit exec %d (%08x %08x) pc %08x lr %08x", r.iExec, r.iA0, r.iA1, r.iPc, r.iLr);
+			++shown;
+			}
+		}
+	}
 extern "C" void Lp64DumpUserCaller()
 	{
+	if (TheCurrentThread->iOwningProcess->iAttributes & DProcess::ESop64)
+		Sop64ExecDump();
 	const TInt c = NKern::CurrentCpu();
 	SA64UserFrame* f = LastEl0FrameC[c];
 	if (!f) { Kern::Printf("  [exit] no EL0 frame"); return; }
@@ -828,6 +857,7 @@ static void Sop64Svc32(SA64UserFrame* aF, TUint32 imm, TUint64 esr)
 			return;
 			}
 		TA64Exec f = (n < (TUint32)EpocFastExecTable[0]) ? (TA64Exec)EpocFastExecTable[n] : (TA64Exec)&InvalidFastExec;
+		Sop64ExecRecord(0x800000u | n, (TUint32)aF->iX[0], (TUint32)aF->iX[1], (TUint32)aF->iElr, (TUint32)aF->iX[14]);	// (bit 23 = a fast exec)
 		aF->iX[0] = (TUint32)(*f)((TUint32)aF->iX[0], (TUint32)aF->iX[1], (TUint32)aF->iX[2], (TUint32)aF->iX[3], 0, 0, 0, 0);
 		return;
 		}
@@ -985,6 +1015,7 @@ static void Sop64Svc32(SA64UserFrame* aF, TUint32 imm, TUint64 esr)
 		}
 	if (flags & KExecFlagClaim)
 		NKern::LockSystem();
+	Sop64ExecRecord(i, (TUint32)aF->iX[0], (TUint32)aF->iX[1], (TUint32)aF->iElr, (TUint32)aF->iX[14]);
 	if (flags & KExecFlagPreprocess)
 		Arm64Preprocess(a, flags);
 	TUintPtr r = (*f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);

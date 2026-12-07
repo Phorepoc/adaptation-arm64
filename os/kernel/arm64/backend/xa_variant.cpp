@@ -65,10 +65,10 @@ static TUint Arm64DeathLog(TKernelEvent aEvent, TAny* a1, TAny*, TAny*)
 			sop64IpcDone = ETrue;
 			Sop64IpcRingDump();
 			}
-		static TBool sop64MapDone;
-		if (!sop64MapDone && (t->iOwningProcess->iAttributes & DProcess::ESop64))
+		static TInt sop64MapDone;	// (the first death, then up to 2 panics: DLLs loaded later appear)
+		if ((!sop64MapDone || (t->iExitType == EExitPanic && sop64MapDone < 3)) && (t->iOwningProcess->iAttributes & DProcess::ESop64))
 			{
-			sop64MapDone = ETrue;
+			++sop64MapDone;
 			Kern::AccessCode();
 			SDblQueLink* anchor = &DCodeSeg::GlobalList.iA;
 			for (SDblQueLink* l = anchor->iNext; l != anchor; l = l->iNext)
