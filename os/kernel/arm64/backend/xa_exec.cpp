@@ -1155,7 +1155,9 @@ void Arm64_EnterUser(DThread* aT, SThreadCreateInfo& aInfo)
 		"msr tpidr_el0, x23\n\t"
 		"mov x0, x22\n\t"
 		"mov x1, x20\n\t"
-		"mov x2, xzr\n\t mov x3, xzr\n\t mov x4, xzr\n\t mov x5, xzr\n\t mov x6, xzr\n\t mov x7, xzr\n\t"
+		// a 32-bit process: the ARM entry reason is R4 (uc_exe.cia _E32Startup: 0 = process init -> E32Main, 1 = thread
+		// init -> the thread function); R4 = 0 for every thread ran E32Main again on each new 32-bit thread
+		"mov x2, xzr\n\t mov x3, xzr\n\t cmp x26, #0\n\t csel x4, xzr, x22, eq\n\t mov x5, xzr\n\t mov x6, xzr\n\t mov x7, xzr\n\t"
 		"mov x8, xzr\n\t mov x9, xzr\n\t mov x10, xzr\n\t mov x11, xzr\n\t mov x12, xzr\n\t"
 		// a 32-bit process: r13_usr (native) or the translated guest sp is X13, not SP_EL0 -- the stack pointer goes there
 		"cmp x26, #0\n\t csel x13, xzr, x20, eq\n\t"
