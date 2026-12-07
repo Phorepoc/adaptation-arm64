@@ -885,6 +885,22 @@ static void Sop64Svc32(SA64UserFrame* aF, TUint32 imm, TUint64 esr)
 				s->iServer->Name(srv);
 			NKern::UnlockSystem();
 			Sop64IpcRecord(srv, (TInt)a[1], i == KSop64ExecSessionSendSync);
+			// the benchmark proxy (native vs translate): a 32-bit app's sends to the window server per second, one line
+			// per 10 s while there are any (a frame = one command-buffer flush)
+			if (srv.Length() && srv[0] == '!' && srv.Find(_L("Window")) >= 0)
+				{
+				static TUint32 sends, windowStart;
+				const TUint32 now = NKern::TickCount(), period = 10000000 / NKern::TickPeriod();
+				if (!windowStart)
+					windowStart = now;
+				++sends;
+				if (now - windowStart >= period)
+					{
+					Kern::Printf("[sop64rate] %O: %d wserv sends in 10 s (%d.%d/s)", TheCurrentThread, sends, sends / 10, sends % 10);
+					sends = 0;
+					windowStart = now;
+					}
+				}
 			}
 			for (TInt k = 0; k < 4; ++k)
 				if (((w[4] >> (3 * k)) & 4) && w[k])
