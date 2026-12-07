@@ -433,6 +433,41 @@ static void Sop64ExecRecord(TUint32 aExec, TUint32 aA0, TUint32 aA1, TUint32 aPc
 	SSop64ExecRec& r = Sop64ExecRing[n];
 	r.iThread = NKern::CurrentThread(); r.iExec = aExec; r.iA0 = aA0; r.iA1 = aA1; r.iPc = aPc; r.iLr = aLr;
 	}
+// SoP64: UserSvr::RomHeaderAddress for a 32-bit process. Its C++ runtime (drtaeabi) reads TRomHeader+188, the ROM
+// exception search table, to unwind ROM code; the ROM here is the 64-bit one (other layout, no 32-bit code), so a 32-bit
+// process gets a header whose fields are all zero: a 256-byte zero run in the ROM header's own page, which every process
+// can read (found once, checked by probing). 0 when none is found (the unwinder then faults as before).
+static TUint32 Sop64RomHeader32Va;
+static TBool Sop64RomHeader32Done;
+static TUint32 Sop64RomHeader32()
+	{
+	if (Sop64RomHeader32Done)
+		return Sop64RomHeader32Va;
+	Sop64RomHeader32Done = ETrue;
+	typedef TLinAddr (*TRomHdrFn)();
+	const TLinAddr hdr = ((TRomHdrFn)EpocFastExecTable[17])();
+	const TLinAddr page = hdr & ~(TLinAddr)0xFFF;
+	TUint64 par;
+	__asm__ __volatile__("at s1e0r, %1; isb; mrs %0, par_el1" : "=r"(par) : "r"(page));
+	if (!(par & 1) && page >= KUserWindowBase && page < KUserWindowBase + 0x100000000ul)
+		{
+		const TUint32* w = (const TUint32*)page;
+		for (TInt start = (TInt)((hdr - page) / 4) + 64; start + 64 <= 1024; start += 64)
+			{
+			TInt k = 0;
+			while (k < 64 && !w[start + k])
+				++k;
+			if (k == 64)
+				{
+				Sop64RomHeader32Va = (TUint32)(page + start * 4 - KUserWindowBase);
+				break;
+				}
+			}
+		}
+	Kern::Printf("[sop64] RomHeaderAddress for 32-bit processes: %08x (64-bit header %lx)", Sop64RomHeader32Va, (unsigned long)hdr);
+	return Sop64RomHeader32Va;
+	}
+
 static void Sop64ExecDump()
 	{
 	NThread* me = NKern::CurrentThread();
@@ -854,6 +889,11 @@ static void Sop64Svc32(SA64UserFrame* aF, TUint32 imm, TUint64 esr)
 				aF->iX[0] = fr;
 				}
 			__asm__ __volatile__("msr daifset, #2" : : : "memory");
+			return;
+			}
+		if (n == 17 /* EFastExecRomHeaderAddress */)
+			{
+			aF->iX[0] = Sop64RomHeader32();
 			return;
 			}
 		TA64Exec f = (n < (TUint32)EpocFastExecTable[0]) ? (TA64Exec)EpocFastExecTable[n] : (TA64Exec)&InvalidFastExec;
