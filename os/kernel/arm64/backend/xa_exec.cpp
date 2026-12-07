@@ -109,6 +109,24 @@ static void DumpExcInfo(const TArm64ExcInfo& aX)
 	Kern::Printf("  thread %O x0 %lx x1 %lx x2 %lx x3 %lx x19 %lx x20 %lx x29 %lx", TheCurrentThread,
 		aX.iFrame->iX[0], aX.iFrame->iX[1], aX.iFrame->iX[2], aX.iFrame->iX[3], aX.iFrame->iX[19], aX.iFrame->iX[20],
 		aX.iFrame->iX[29]);
+	if (TheCurrentThread->iOwningProcess->iAttributes & DProcess::ESop64)
+		{
+		// SoP64 translated code: x0-x14 = the guest r0-r14 (r13 = sp, r14 = lr), then the code addresses above the
+		// guest sp (EXE 0x00400000+, DLLs 0x7e000000+): the caller chain the translated frames do not record
+		const TUint64* r = aX.iFrame->iX;
+		Kern::Printf("  guest r4 %x r5 %x r6 %x r7 %x r8 %x r9 %x r10 %x r11 %x r12 %x sp %x lr %x", (TUint)r[4], (TUint)r[5],
+			(TUint)r[6], (TUint)r[7], (TUint)r[8], (TUint)r[9], (TUint)r[10], (TUint)r[11], (TUint)r[12], (TUint)r[13], (TUint)r[14]);
+		TUint32 c[8] = {0, 0, 0, 0, 0, 0, 0, 0}, w[128];
+		TInt n = 0;
+		const TUint64 sp = KUserWindowBase + (TUint32)r[13];
+		TInt words = (TInt)((((sp | (KPageSize - 1)) + 1) - sp) / 4);		// to the page end (one safe read)
+		if (words > 128) words = 128;
+		if (!(sp & 3) && Kern::SafeRead((const TAny*)sp, w, words * 4) == NULL)
+			for (TInt k = 0; k < words && n < 8; ++k)
+				if ((w[k] >= 0x00400000u && w[k] < 0x01000000u) || (w[k] >= 0x7e000000u && w[k] < 0x80000000u))
+					c[n++] = w[k];
+		Kern::Printf("  guest stack code %x %x %x %x %x %x %x %x", c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]);
+		}
 	{	// the caller chain: the frame records (x29 -> {fp, lr}) of the faulting thread, each address first
 		// translated by the MMU as an EL0 read (AT S1E0R; PAR bit 0 = would fault -> stop): which caller passed
 		// matrixmenu's vfprintf its bad %s
