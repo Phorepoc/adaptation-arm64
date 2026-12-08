@@ -855,10 +855,13 @@ static void Sop64Svc32(SA64UserFrame* aF, TUint32 imm, TUint64 esr)
 				TBool nomem = EFalse;
 				for (TInt k = 0; k <= 12; ++k)
 					if ((TUint32)aF->iX[k] == 0xfffffffcu) nomem = ETrue;
-				// every leave (User::Leave's PopTrapFrame returns to euser.dll + 0x472c8 = 0x7fbc72c8 in this closure's
-				// load order): one compact line with the first 6 code addresses above sp. Bounded: 60 per boot.
+				// every leave: User::Leave's PopTrapFrame returns to euser.dll + 0x472c8 (the 32-bit euser build), and a
+				// 32-bit DLL loads 64 KB aligned -- so lr - 0x472c8 is euser's base wherever the closure put it (it was
+				// pinned to 0x7fbc72c8 and fell silent when the load order moved euser). One compact line with the first
+				// 6 code addresses above sp, euser's own left out. Bounded: 60 per boot.
 				static TInt leaveLines;
-				if ((TUint32)aF->iX[14] == 0x7fbc72c8u && leaveLines < 60)
+				const TUint32 euserBase = (TUint32)aF->iX[14] - 0x472c8u;
+				if ((euserBase & 0xffffu) == 0 && euserBase >= 0x7e000000u && euserBase < 0x80000000u && leaveLines < 60)
 					{
 					++leaveLines;
 					const TUint32 sp = (TUint32)aF->iX[13];
@@ -868,10 +871,15 @@ static void Sop64Svc32(SA64UserFrame* aF, TUint32 imm, TUint64 esr)
 						{
 						TUint32 v = 0;
 						kumemget(&v, Sop64UserPtr(sp + 4 * k), sizeof(v));
-						if (v >= 0x7e000000u && v < 0x80000000u && (v < 0x7fb80000u || v >= 0x7fbe6000u))	// not euser
+						if ((v >= 0x00400000u && v < 0x01000000u) || (v >= 0x7e000000u && v < 0x80000000u && (v < euserBase || v >= euserBase + 0x66000u)))	// EXE or DLL, not euser
 							c[n++] = v;
 						}
-					Kern::Printf("[leave32] %O at %08x %08x %08x %08x %08x %08x", &t, c[0], c[1], c[2], c[3], c[4], c[5]);
+					// the reason: User::Leave keeps it in a register (the first small negative value in r0-r12)
+					TInt reason = 0;
+					for (TInt k = 0; k <= 12 && !reason; ++k)
+						if ((TInt32)aF->iX[k] < 0 && (TInt32)aF->iX[k] >= -100)
+							reason = (TInt32)aF->iX[k];
+					Kern::Printf("[leave32] %O %d at %08x %08x %08x %08x %08x %08x", &t, reason, c[0], c[1], c[2], c[3], c[4], c[5]);
 					}
 				if (nomem && nomemDumps < 6)
 					{
