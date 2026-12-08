@@ -99,6 +99,7 @@ struct SA64UserExcInfo
 	};
 
 static void PrintRomAddr(const char* aWhat, TLinAddr aAddr);
+extern "C" TUint32 Sop64XlateGuestOf(TUint64 aHostPc) __attribute__((weak));
 static void DumpExcInfo(const TArm64ExcInfo& aX)
 	{
 	Kern::Printf("arm64 exception: ESR %lx (EC %x) PC %lx FAR %lx SP_EL0 %lx LR %lx", aX.iEsr,
@@ -126,6 +127,13 @@ static void DumpExcInfo(const TArm64ExcInfo& aX)
 				if ((w[k] >= 0x00400000u && w[k] < 0x01000000u) || (w[k] >= 0x7e000000u && w[k] < 0x80000000u))
 					c[n++] = w[k];
 		Kern::Printf("  guest stack code %x %x %x %x %x %x %x %x", c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]);
+		// the guest instruction the faulting host code translates (the SoP64 translator addon; weak = absent)
+		if (Sop64XlateGuestOf)
+			{
+			const TUint32 g = Sop64XlateGuestOf(aX.iFrame->iElr);
+			if (g)
+				Kern::Printf("  guest pc %x", g);
+			}
 		}
 	{	// the caller chain: the frame records (x29 -> {fp, lr}) of the faulting thread, each address first
 		// translated by the MMU as an EL0 read (AT S1E0R; PAR bit 0 = would fault -> stop): which caller passed
