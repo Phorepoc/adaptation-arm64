@@ -735,7 +735,9 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 	// object exhausted the boot slab reserve of RPageArray (DMutexPool::Wait on a NULL memory, MM::InitFixedKernelMemory).
 	{
 	const u64 files = _binary_romfiles_bin_start ? (u64)(_binary_romfiles_bin_end - _binary_romfiles_bin_start) : 0;
-	const u64 need = (2 * files + 16 * KChunkSize + KChunkMask) & ~(u64)KChunkMask;
+	// 2026-12-10: the phone ROM used 1.02x its packed files (198 MB for 194 MB); 2x held back 224 MB of RAM from
+	// the kernel. 1.25x + 32 MB keeps a margin (an image that outgrows it stops with "ROM full", loudly).
+	const u64 need = (files + files / 4 + 16 * KChunkSize + KChunkMask) & ~(u64)KChunkMask;
 	if (need < KUserRomSize) KUserRomSize = need;
 	}
 	if (ramTop < urPhys + KUserRomSize + KBootReserveBytes) Die("RAM too small for the ROM bank");
