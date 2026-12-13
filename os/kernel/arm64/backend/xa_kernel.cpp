@@ -245,8 +245,10 @@ void K::DoNanoWait(TUint32 aInterval)
 	do	{ __asm__ __volatile__("isb; mrs %0, cntvct_el0" : "=r"(t)); } while (t - t0 < n);
 	}
 
-// The FP/SIMD unit exists on every AArch64 core; the kernel side reports none until the user FP context.
-TInt K::FloatingPointTypes(TUint32& aTypes) { aTypes = 0; return KErrNotSupported; }
+// The FP/SIMD unit exists on every AArch64 core: 32 double registers + Advanced SIMD = what the 2010 ARM kernel
+// (kernel/arm/cutils.cpp) reports for a VFPv3 core with NEON. HAL EHardwareFloatingPoint reads this; the software
+// installer refused every VFP-built 32-bit SIS (SoP64 runs them) while it said "none" (-10258, SkyForce 1.32).
+TInt K::FloatingPointTypes(TUint32& aTypes) { aTypes = EFpTypeVFPv3; return KErrNone; }
 TInt K::FloatingPointSystemId(TUint32& aSysId) { aSysId = 0; return KErrNotSupported; }
 
 // PSCI SYSTEM_RESET / SYSTEM_OFF: board/am_power.cpp, through board/psci.h's conduit.

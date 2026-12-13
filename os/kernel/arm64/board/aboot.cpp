@@ -49,6 +49,7 @@ extern "C" char _start[], _end[], vectors_el1[];
    optionally ap_main (BOARD_HAS_AP_MAIN), BoardTickAp(TSubScheduler&) (BOARD_HAS_TICK_AP: called from every tick of
    CPUs 1..3) and BOARD_ROM_LIST_MAX. ---- */
 static volatile TUint64 gPrintLock;
+static volatile TUint32 gPrintDropped;	// lines an interrupts-off caller dropped (kputs: the print lock stayed held)
 static volatile u64 gTicks;
 static volatile u64 gTickPc[4], gTickLr[4], gTickThread[4];	// each CPU's interrupted pc / lr / thread at its last tick
 static u64 gPdPhysDbg;
@@ -89,9 +90,29 @@ extern "C" void kputs(const char* s)
 	{
 	TUint64 d; __asm__ __volatile__("mrs %0, daif; msr daifset, #2" : "=r"(d));
 	ParkIfNotFatalOwner();
+	// A caller that already had interrupts masked (an ISR -- CPU 0's tick prints [spin] / [busy] / the tick lines -- or
+	// a spin-lock holder) waits a BOUNDED time (~4 ms at the 24 MHz counter) and drops its line when the lock stays held:
+	// CPU 0's tick ISR spinning here with interrupts off stopped the tick for good 2 s into slot B boots (boots 4507,
+	// 4522, 4643, 4653: "[wdog64] CPU 0's tick stopped ... tick stage 1"), and the trial watchdog reset the phone.
+	// A thread with interrupts on waits as before (it cannot stop the tick).
+	const TBool bounded = (d & (1u << 7)) != 0;
+	u64 t0 = 0;
+	if (bounded) __asm__ __volatile__("isb; mrs %0, cntpct_el0" : "=r"(t0));
 	while (__atomic_exchange_n(&gPrintLock, 1, __ATOMIC_ACQUIRE))	// test-and-test-and-set, as TSpinLock (an exchange
 		while (__atomic_load_n(&gPrintLock, __ATOMIC_RELAXED))		// loop starves LL/SC atomics in the lock's cache line)
+			{
 			ParkIfNotFatalOwner();
+			if (bounded)
+				{
+				u64 t; __asm__ __volatile__("isb; mrs %0, cntpct_el0" : "=r"(t));
+				if (t - t0 > 96000)
+					{
+					__atomic_add_fetch(&gPrintDropped, 1, __ATOMIC_RELAXED);
+					__asm__ __volatile__("msr daif, %0" : : "r"(d));
+					return;
+					}
+				}
+			}
 	BoardPrintEnter(s, (u64)__builtin_return_address(0));
 	TBool nl = FALSE;
 	for (; *s; s++) { if (*s == '\n') { kputc('\r'); nl = TRUE; } kputc(*s); }

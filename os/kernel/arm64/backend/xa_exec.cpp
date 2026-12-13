@@ -556,7 +556,7 @@ extern "C" TInt Sop64XlateThreadEntry(DThread* aT, TUint32 aGuestPc, TUint32 aGu
 extern "C" TInt Sop64XlateMiss(SA64UserFrame* aF) __attribute__((weak));
 //   Sop64XlateTrap: translated code reached a word it could not translate ("brk #<word index>"): name the guest address
 //     on the debug port (the thread then faults as before).
-extern "C" void Sop64XlateTrap(SA64UserFrame* aF, TUint64 aEsr) __attribute__((weak));
+extern "C" TBool Sop64XlateTrap(SA64UserFrame* aF, TUint64 aEsr) __attribute__((weak));	// ETrue = translated again: resume
 
 extern "C" void el0_sync(SA64UserFrame* aF)
 	{
@@ -573,8 +573,10 @@ extern "C" void el0_sync(SA64UserFrame* aF)
 		if (ec == 0x3c && Sop64XlateTrap && (TheCurrentThread->iOwningProcess->iAttributes & DProcess::ESop64))
 			{
 			__asm__ __volatile__("msr daifclr, #2" : : : "memory");
-			Sop64XlateTrap(aF, esr);
+			const TBool resume = Sop64XlateTrap(aF, esr);
 			__asm__ __volatile__("msr daifset, #2" : : : "memory");
+			if (resume)
+				return;
 			}
 		UserFault(aF, esr);		// returns when the thread's own exception handler takes it
 		return;
