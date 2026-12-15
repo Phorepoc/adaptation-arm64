@@ -342,7 +342,9 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 	if (id >= 32 && id < 32 + KSpiCount)	// a device interrupt (SPI): its ISR, then EOI (level lines drop in the ISR)
 		{
 		SInterruptHandler& h = SpiHandlers[id - 32];
-		if (h.iIsr) h.iIsr(h.iPtr);
+		// the kernel's random generator (Math::Random, /dev/random) is seeded only from what the variant gives it: the
+		// time of each device interrupt, 1 bit per sample (srandombuff.cpp; free once seeded). The ticks are left out.
+		if (h.iIsr) { Interrupt::AddTimingEntropy(); h.iIsr(h.iPtr); }
 		EOI(iar);
 		}
 	else
