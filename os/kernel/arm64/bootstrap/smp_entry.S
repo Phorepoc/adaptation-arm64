@@ -37,7 +37,7 @@ secondary_entry:
     dsb     nsh
     mov     x1, #(3 << 20)
     msr     cpacr_el1, x1
-    ldr     x1, =SCTLR_EL1_RES1 | (1 << 0) | (1 << 2) | (1 << 12)   /* a defined SCTLR_EL1 + M, C, I */
+    ldr     x1, =SCTLR_EL1_RES1 | (1 << 0) | (1 << 2) | (1 << 5) | (1 << 12)   /* a defined SCTLR_EL1 + M, C, CP15BEN, I */
     msr     sctlr_el1, x1
     isb
     ldr     x1, =ap_stacks              /* high VA from here on */
