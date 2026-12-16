@@ -238,8 +238,21 @@ TPtr8 A::MachineConfiguration() { return TPtr8(MachineConfig, sizeof(MachineConf
 // plan EVariantHalVariantInfo is the one UserHal::MachineInfo() requires ("must always be implemented!",
 // us_exec.cpp) -- fntstore's CFontStore::ConstructL, i.e. FBSERV, leaves -5 without it (the x86 port's X4.19 finding,
 // the x86 kernel's xk_entry.cpp; same shape: the Syborg ASSP's machine UID, our clock values)
+// PHOREPOC: the user's Restart (SysAp's power menu) says so before it restarts; only that restart arms slot B again
+// (board/am_power.cpp). sysmon's restart of a crashed system process takes the same power-model path and must NOT
+// re-arm: a crashing slot B image then falls back to golden A (2026-12-13: a crashing slot B re-armed itself ~19 times)
+const TInt KPhVariantHalDeliberateRestart = 0x50480001;
+TBool Arm64DeliberateRestartRequested = EFalse;
+
 TInt A::VariantHal(TInt aFunction, TAny* a1, TAny*)
 	{
+	if (aFunction == KPhVariantHalDeliberateRestart)
+		{
+		if (!Kern::CurrentThreadHasCapability(ECapabilityPowerMgmt, __PLATSEC_DIAGNOSTIC_STRING("Checked by Phorepoc deliberate restart")))
+			return KErrPermissionDenied;
+		Arm64DeliberateRestartRequested = ETrue;
+		return KErrNone;
+		}
 	if (aFunction == EVariantHalCurrentNumberOfScreens)
 		{	// HAL EDisplayNumberOfScreens (WSERV's CWsTop::InitStaticsL): the one ramfb screen (board/am_display.cpp)
 		TInt n = 1;

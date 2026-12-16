@@ -34,9 +34,12 @@ public:
 			return;
 		const TBool off = (iTargetState == EPwOff);
 		Kern::Printf("[power] %s (PSCI)", off ? "switch off" : "restart");
-		// the board's log first: without it a restart (a critical thread's death) cuts the log at the last tick flush
+		// the board's log first: without it a restart (sysmon's, for a dead system process) cuts the log at the last tick flush
 		_LIT8(KRestart, "restart");
-		if (!off && &Arm64BoardRestartDeliberate)
+		// only the user's Restart re-arms slot B (backend/xa_variant.cpp KPhVariantHalDeliberateRestart): sysmon restarts
+		// the phone the same way when a system process dies, and a crashing slot B must fall back to golden A
+		extern TBool Arm64DeliberateRestartRequested;
+		if (!off && Arm64DeliberateRestartRequested && &Arm64BoardRestartDeliberate)
 			Arm64BoardRestartDeliberate();
 		if (!off)
 			Arm64BoardFatal((const char*)KRestart().Ptr(), KRestart().Length(), 0);
