@@ -99,6 +99,7 @@ struct SA64UserExcInfo
 	};
 
 static void PrintRomAddr(const char* aWhat, TLinAddr aAddr);
+extern "C" void Lp64RomWhere(const char* aWhat, TUint64 aAddr) __attribute__((weak));
 extern "C" TUint32 Sop64XlateGuestOf(TUint64 aHostPc) __attribute__((weak));
 static void DumpExcInfo(const TArm64ExcInfo& aX)
 	{
@@ -417,9 +418,14 @@ static void PrintRomAddr(const char* aWhat, TLinAddr aAddr)
 		return;
 	Kern::AccessCode();
 	DCodeSeg* s = Kern::CodeSegFromAddress(aAddr, TheCurrentThread->iOwningProcess);
-	if (s && aAddr >= s->iRunAddress)
+	const TBool named = s && aAddr >= s->iRunAddress;
+	if (named)
 		Kern::Printf("  [addr] %s = %S+%x", aWhat, &s->iRootName, (TUint)(aAddr - s->iRunAddress));
 	Kern::EndAccessCode();
+	// no code seg holds it (an XIP image this process reached without a code seg of its own: the DownloadMgrServer
+	// fault, PC unnamed, 2026-12-18): the ROM builder's table of every XIP image's code range
+	if (!named && Lp64RomWhere)
+		Lp64RomWhere(aWhat, aAddr);
 	}
 
 // bring-up: the last EL0 entry frame per CPU, for the exit print (LP64): where a panicking thread called from
