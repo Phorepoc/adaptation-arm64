@@ -89,7 +89,8 @@ irq_el1h:
     eret
 
 /* a sync exception from EL1h. EC 0x07 (FP/SIMD access trapped by CPACR_EL1.FPEN) -> fpu_trap() swaps the
- * lazy FP owner, then ERET retries the instruction. Anything else is fatal. Saves the AAPCS64 caller-saved set. */
+ * lazy FP owner, then ERET retries the instruction. EC 0x25 (a data abort of the kernel itself) -> el1_abort_entry.
+ * Anything else is fatal. Saves the AAPCS64 caller-saved set. */
 sync_el1h:
     sub     sp, sp, #176
     stp     x0, x1, [sp, #0]
@@ -125,7 +126,13 @@ sync_el1h:
     ldp     x2, x3, [sp, #16]
     add     sp, sp, #176
     eret
-1:  add     sp, sp, #176
+1:  cmp     x1, #0x25
+    b.ne    2f
+    ldp     x2, x3, [sp, #16]
+    ldp     x0, x1, [sp, #0]
+    add     sp, sp, #176
+    b       el1_abort_entry
+2:  add     sp, sp, #176
     mov     x0, #4
     mrs     x1, esr_el1
     mrs     x2, elr_el1
@@ -170,6 +177,75 @@ sync_el1h:
     str     x0, [sp, #272]
     mov     x29, xzr
     .endm
+
+/* a data abort in the kernel: the whole register file goes into a frame of the EL0 layout, and el1_abort(frame) decides.
+ * It returns 1 = go on at the frame's ELR_EL1 (a64_safe_copy's fault exit), 0 = fatal (it left interrupts off, so
+ * ESR_EL1 / FAR_EL1 still tell this abort). Otherwise the thread left through its exception trap or was panicked. */
+el1_abort_entry:
+    SAVE_EL0
+    mov     x0, sp
+    bl      el1_abort
+    cbz     w0, 1f
+    ldr     x0, [sp, #256]
+    msr     spsr_el1, x0
+    ldp     x30, x0, [sp, #240]
+    msr     elr_el1, x0
+    ldp     x0, x1, [sp, #0]
+    ldp     x2, x3, [sp, #16]
+    ldp     x4, x5, [sp, #32]
+    ldp     x6, x7, [sp, #48]
+    ldp     x8, x9, [sp, #64]
+    ldp     x10, x11, [sp, #80]
+    ldp     x12, x13, [sp, #96]
+    ldp     x14, x15, [sp, #112]
+    ldp     x16, x17, [sp, #128]
+    ldp     x18, x19, [sp, #144]
+    ldp     x20, x21, [sp, #160]
+    ldp     x22, x23, [sp, #176]
+    ldp     x24, x25, [sp, #192]
+    ldp     x26, x27, [sp, #208]
+    ldp     x28, x29, [sp, #224]
+    add     sp, sp, #288
+    eret
+1:  ldp     x28, x29, [sp, #224]
+    ldp     x4, x2, [sp, #240]
+    add     sp, sp, #288
+    mov     x0, #4
+    mrs     x1, esr_el1
+    mrs     x3, far_el1
+    b       exc_fatal
+
+/* TUint64 a64_safe_copy(void* aDst, const void* aSrc, TUint64 aLen): 0, or the address that could not be accessed.
+ * el1_abort knows an abort in here by its PC: it puts the address into x0 and goes on at a64_safe_copy_fault (the
+ * "magic" instructions of the 32-bit kernel). Aligned words are copied whole: a word another thread reads is never torn. */
+    .global a64_safe_copy
+    .global a64_safe_copy_fault
+a64_safe_copy:
+    orr     x3, x0, x1
+    tst     x3, #7
+    b.ne    2f
+1:  subs    x4, x2, #8
+    b.lo    2f
+    ldr     x5, [x1], #8
+    str     x5, [x0], #8
+    mov     x2, x4
+    b       1b
+2:  tst     x3, #3
+    b.ne    4f
+3:  subs    x4, x2, #4
+    b.lo    4f
+    ldr     w5, [x1], #4
+    str     w5, [x0], #4
+    mov     x2, x4
+    b       3b
+4:  cbz     x2, 6f
+5:  ldrb    w5, [x1], #1
+    strb    w5, [x0], #1
+    subs    x2, x2, #1
+    b.ne    5b
+6:  mov     x0, xzr
+a64_safe_copy_fault:
+    ret
 
     .global el0_return
 el0_return:

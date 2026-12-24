@@ -232,7 +232,6 @@ static void DumpExcInfo(const TArm64ExcInfo& aX)
 		}
 	}
 	// + the ROM-code words on the user stack (a backtrace without frame pointers; addr2line against the ROM map)
-	// (no fault recovery in K::USafeRead yet: only the rest of SP's own page, which is mapped)
 	TUint64 w[96];
 	const TUint64 sp = aX.iFrame->iSpEl0;
 	TInt n = (TInt)((((sp | (KPageSize - 1)) + 1) - sp) / 8);
@@ -278,7 +277,8 @@ void Exc::Dispatch(TAny* aPtr, NThread*)
 	if (NKern::HeldFastMutex())				// held a fast mutex when the exception occurred
 		Exc::Fault(aPtr);
 	NKern::LockSystem();
-	if (pT->iThreadType == EThreadUser && x.iFrame)
+	const TBool fromUser = x.iFrame && !(x.iFrame->iSpsr & 0xf);	// EL0 (either state); else el1_abort's frame
+	if (pT->iThreadType == EThreadUser && fromUser)
 		{
 		const TExcType type = EsrToType(x.iEsr);
 		if (pT->IsExceptionHandled(type))
@@ -300,8 +300,7 @@ void Exc::Dispatch(TAny* aPtr, NThread*)
 			info.iSpsr = f.iSpsr;
 			const TLinAddr block = (f.iSpEl0 - sizeof(SA64UserExcInfo)) & ~(TLinAddr)15;
 			// the record goes below the user sp; after a stack overflow (the usual fault) that page is not
-			// mapped and the copy faulted at EL1 = a system crash (; no kernel fault recovery yet: TODO in
-			// xa_kernel.cpp). Probe both ends as EL0 writes first; unwritable -> as the real kernel ends up: the thread
+			// mapped. Probe both ends as EL0 writes first; unwritable -> as the real kernel ends up: the thread
 			// gets no handler call, and the exception takes the unhandled path below
 			if (!UserWritable(block) || !UserWritable(block + sizeof(info) - 1))
 				{
@@ -323,9 +322,49 @@ unhandled:
 	TUint m = DKernelEventHandler::Dispatch(EEventHwExc, aPtr, NULL);
 	if (m & DKernelEventHandler::EExcHandled)
 		return;
-	DumpExcInfo(x);
-	(void)EsrToType;
+	if (fromUser)
+		DumpExcInfo(x);
+	else
+		Kern::Printf("arm64 bad user address %lx in a kernel call: ESR %lx PC %lx LR %lx thread %O", x.iFar, x.iEsr,
+			x.iFrame->iElr, x.iFrame->iX[30], pT);
 	K::PanicKernExec(ECausedException);		// KERN-EXEC 3
+	}
+
+TLinAddr Arm64_ExcFaultAddress(TAny* aContext)
+	{
+	return (TLinAddr)((TArm64ExcInfo*)aContext)->iFar;
+	}
+
+// A data abort of the kernel itself (vectors.S el1_abort_entry), as kernel/arm/ckernel.cpp Exc::Dispatch (EPL-1.0) treats it: a
+// safe copy returns the address; a thread with an exception trap leaves through it (an IPC copy with a bad client
+// descriptor: KErrBadDescriptor); a user thread whose call touched a bad address of its own is panicked KERN-EXEC 3. Everything
+// else is a fault of the kernel. Returns 1 = go on at aF->iElr, 0 = fatal (interrupts not touched).
+extern "C" TInt el1_abort(SA64UserFrame* aF)
+	{
+	extern char a64_safe_copy_start[] __asm__("a64_safe_copy"), a64_safe_copy_fault[];
+	TArm64ExcInfo x;
+	x.iFrame = aF;
+	__asm__ __volatile__("mrs %0, esr_el1" : "=r"(x.iEsr));
+	__asm__ __volatile__("mrs %0, far_el1" : "=r"(x.iFar));
+	if (aF->iElr >= (TUint64)a64_safe_copy_start && aF->iElr < (TUint64)a64_safe_copy_fault)
+		{
+		aF->iX[0] = x.iFar ? x.iFar : 1;		// NULL would mean "copied"
+		aF->iElr = (TUint64)a64_safe_copy_fault;
+		return 1;
+		}
+	// the rest needs a thread that can leave its call: no interrupts off, no handler, no kernel lock, no fast mutex
+	if (K::Initialising || (aF->iSpsr & 0x80) || NKern::CurrentContext() != NKern::EThread || NKern::KernelLocked()
+			|| NKern::HeldFastMutex())
+		return 0;
+	DThread* t = TheCurrentThread;
+	const TBool user = x.iFar >= KUserWindowBase && x.iFar < KUserMemoryLimit;
+	if (!t->iExcTrap && (t->iThreadType != EThreadUser || !user || t->iNThread.iCsCount || t->iExitType != EExitPending))
+		return 0;
+	aF->iSpEl0 = 0;		// the live SP_EL0 may be another thread's by now
+	__asm__ __volatile__("msr daifclr, #2" : : : "memory");
+	Exc::Dispatch(&x, NULL);
+	Exc::Fault(&x);		// a trap handler or an event handler returned: the access cannot be repeated
+	return 0;
 	}
 
 EXPORT_C void Exc::Fault(TAny* aPtr)
@@ -544,7 +583,9 @@ extern "C" void Lp64DumpUserCaller()
 	for (TInt i = 0, n = 0; i < 1024 && i < lim && n < 24; ++i)		// return addresses on the user stack (ROM code)
 		{
 		TUint64 w = 0;
-		if (kumemget(&w, sp + i, 8), (w >> 32) == 1 && (TUint32)w >= 0x80000000u)
+		if (Kern::SafeRead(sp + i, &w, 8))		// a stack overflow: SP is below the stack
+			break;
+		if ((w >> 32) == 1 && (TUint32)w >= 0x80000000u)
 			{ Kern::Printf("  [exit] stack +%03x: %08x%08x", i * 8, (TUint)(w >> 32), (TUint)w); if (Lp64RomWhere) Lp64RomWhere("  ^", w); ++n; }
 		}
 	}
@@ -665,7 +706,8 @@ extern "C" void el0_sync(SA64UserFrame* aF)
 			for (TInt k = 0; k < 10 && fp >= lo && fp + 16 <= hi && !(fp & 7); ++k)
 				{
 				TUint64 rec[2];
-				kumemget(rec, (const TAny*)fp, sizeof(rec));
+				if (Kern::SafeRead((const TAny*)fp, rec, sizeof(rec)))
+					break;
 				Kern::Printf("  [kill] caller %d: %08x%08x", k, (TUint)(rec[1] >> 32), (TUint)rec[1]);
 				if (Lp64RomWhere) Lp64RomWhere("caller", rec[1]);
 				if (rec[0] <= fp) break;
@@ -676,7 +718,8 @@ extern "C" void el0_sync(SA64UserFrame* aF)
 			for (TInt k = 0, hits = 0; k < 96 && hits < 20 && sp >= lo && sp + 8 <= hi; ++k, sp += 8)
 				{
 				TUint64 w;
-				kumemget(&w, (const TAny*)sp, sizeof(w));
+				if (Kern::SafeRead((const TAny*)sp, &w, sizeof(w)))
+					break;
 				if (w >= 0x180000000ull && w < 0x1a0000000ull)
 					{
 					Kern::Printf("  [kill] stack +%03x: %08x%08x", (TUint)(sp - aF->iSpEl0), (TUint)(w >> 32), (TUint)w);

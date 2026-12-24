@@ -64,13 +64,14 @@ static inline TBool UserRangeBad(const TAny* aAddr, TInt aSize)
 	TLinAddr s = (TLinAddr)aAddr, e = s + (TUint)aSize;
 	return (aSize<0 || e<s || s<KUserWindowBase || e>KUserMemoryLimit);
 	}
-// TODO: fault recovery (returns NULL = "no fault" for every mapped access today).
+// vectors.S: NULL = copied, else the address that could not be accessed
+extern "C" TAny* a64_safe_copy(TAny* aDest, const TAny* aSrc, TUint64 aSize);
 TAny* K::USafeRead(const TAny* aSrc, TAny* aDest, TInt aSize)
-	{ if (UserRangeBad(aSrc,aSize)) return (TAny*)aSrc; memcpy(aDest,aSrc,aSize); return NULL; }
+	{ return UserRangeBad(aSrc,aSize) ? (TAny*)aSrc : a64_safe_copy(aDest,aSrc,aSize); }
 TAny* K::USafeWrite(TAny* aDest, const TAny* aSrc, TInt aSize)
-	{ if (UserRangeBad(aDest,aSize)) return aDest; memcpy(aDest,aSrc,aSize); return NULL; }
-EXPORT_C TAny* Kern::SafeRead(const TAny* aSrc, TAny* aDest, TInt aSize) { memcpy(aDest,aSrc,aSize); return NULL; }
-EXPORT_C TAny* Kern::SafeWrite(TAny* aDest, const TAny* aSrc, TInt aSize) { memcpy(aDest,aSrc,aSize); return NULL; }
+	{ return UserRangeBad(aDest,aSize) ? aDest : a64_safe_copy(aDest,aSrc,aSize); }
+EXPORT_C TAny* Kern::SafeRead(const TAny* aSrc, TAny* aDest, TInt aSize) { return aSize>0 ? a64_safe_copy(aDest,aSrc,aSize) : NULL; }
+EXPORT_C TAny* Kern::SafeWrite(TAny* aDest, const TAny* aSrc, TInt aSize) { return aSize>0 ? a64_safe_copy(aDest,aSrc,aSize) : NULL; }
 EXPORT_C TAny* Kern::KUSafeRead(const TAny* aSrc, TAny* aDest, TInt aSize)
 	{ return Arm64_CallerIsUser() ? K::USafeRead(aSrc,aDest,aSize) : Kern::SafeRead(aSrc,aDest,aSize); }
 EXPORT_C TAny* Kern::KUSafeWrite(TAny* aDest, const TAny* aSrc, TInt aSize)
@@ -153,10 +154,19 @@ TBool TIpcExcTrap::IsTIpcExcTrap()
 	{
 	return iHandler == &IpcExcHandler;
 	}
-// TODO (with the abort handler): decide local vs remote from the faulting address (FAR) against the
-// client's descriptor; "unknown" makes the IPC code treat a fault as the server's own.
-TIpcExcTrap::TExcLocation TIpcExcTrap::ExcLocation(DThread*, TAny*)
+// whose address was bad in an IPC copy (memmodel/epoc/flexible/x86/xkernel.cpp, EPL-1.0): the client's (the copy returns
+// KErrBadDescriptor) or this thread's own (it is panicked)
+extern TLinAddr Arm64_ExcFaultAddress(TAny* aContext);	// xa_exec.cpp
+TIpcExcTrap::TExcLocation TIpcExcTrap::ExcLocation(DThread* aThread, TAny* aContext)
 	{
+	const TLinAddr va = Arm64_ExcFaultAddress(aContext);
+	const TLinAddr alias = ((DMemModelThread*)aThread)->iAliasLinAddr;
+	const TLinAddr low = 7;		// the copy may start at the aligned word below the address
+	if (alias ? (va ^ alias) < (TLinAddr)KPageSize
+			: va >= (iRemoteBase & ~low) && va - (iRemoteBase & ~low) < iSize + (iRemoteBase & low))
+		return EExcRemote;
+	if (iLocalBase && va >= (iLocalBase & ~low) && va - (iLocalBase & ~low) < iSize + (iLocalBase & low))
+		return EExcLocal;
 	return EExcUnknown;
 	}
 
