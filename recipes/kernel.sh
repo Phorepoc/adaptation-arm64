@@ -171,6 +171,7 @@ fi
 AS="${TC}gcc -mcpu=${MCPU:-cortex-a53} -mno-outline-atomics $BOARD_DEFS -c"
 $AS "$A/nkern/vectors.S" -o "$OBJ/b/vectors.o"
 $AS "$A/hyp/el2.S" -o "$OBJ/b/el2.o"	# the resident EL2 part, called by the bootstrap when the loader enters at EL2
+$AS "$A/hyp/selftest_guest.S" -o "$OBJ/b/hv_guest.o"
 $AS "$SMP_S" -o "$OBJ/b/smp_entry.o"
 $AS "$BOOT_S" -o "$OBJ/b/boot.o"
 ROMO=""
