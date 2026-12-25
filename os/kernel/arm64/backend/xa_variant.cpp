@@ -129,6 +129,9 @@ extern "C" void Arm64_InstallDeathLog()
 void Arm64StartMediaExtensions() __attribute__((weak));
 void Arm64StartDisplay() __attribute__((weak));
 void Arm64StartPower() __attribute__((weak));
+#ifdef ARM64_HEADLESS
+void Arm64StartHeadless();
+#endif
 extern "C" TInt Arm64ExStartEntry(TInt aReason)
 	{
 	if (!&ExStartModuleEntry)
@@ -140,6 +143,10 @@ extern "C" TInt Arm64ExStartEntry(TInt aReason)
 		Arm64StartDisplay();			// the board's display stack (weak hook)
 	if (aReason == KModuleEntryReasonExtensionInit1 && &Arm64StartPower)
 		Arm64StartPower();				// the power controller (board/am_power.cpp, PSCI off/reset)
+#ifdef ARM64_HEADLESS
+	if (aReason == KModuleEntryReasonExtensionInit1)
+		Arm64StartHeadless();			// board/am_headless.cpp: the serial port and the monitor's kernel half
+#endif
 	return ExStartModuleEntry(aReason);
 	}
 extern "C" __attribute__((weak)) void Arm64_StartTick(TInt /*aPeriodUs*/) {}	// board: GIC + generic timer

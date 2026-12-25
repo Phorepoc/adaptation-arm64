@@ -411,6 +411,7 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 		TheTimerQ.Tick();
 		u64 t = ++gTicks;
 		BoardTickEarly(ss, t, aFrame);
+#ifndef ARM64_HEADLESS		// (the serial line is the monitor's, which shows the same figures)
 		{	// per-CPU busy %, every 5 s: the slot B image has no [mon] line -- a CPU spike seen on the phone during
 			// an app run gets a number
 		if ((t % 5000) == 0)
@@ -465,6 +466,7 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 			static TBool passed; if (t >= 3000 && idle && !passed && (passed = TRUE))
 				kputs("NULL THREAD + TICK PASS: EKA2 ekern idles in the null thread, 1 ms tick running\n");
 			}
+#endif
 		BoardTickLate(t);
 		}
 	--ss.iSSX.iIrqNestCount;
@@ -687,8 +689,14 @@ const TUint32 KSuperCpuPages	= 6;
 const TUint32 KRomTableOffset	= 0x1980;
 const TUint32 KRamTableOffset	= 0x1A00;
 const TUint32 KInitStackSize	= 0x4000;
-const TUint32 KHeapSizeMin		= 0x00100000;
-const TUint32 KHeapSizeMax		= 0x01000000;
+#ifndef ARM64_KHEAP_MIN		// the kernel heap at boot and its reserved size (recipes/kernel.sh KHEAP_MIN / KHEAP_MAX)
+#define ARM64_KHEAP_MIN 0x00100000
+#endif
+#ifndef ARM64_KHEAP_MAX
+#define ARM64_KHEAP_MAX 0x01000000
+#endif
+const TUint32 KHeapSizeMin		= ARM64_KHEAP_MIN;
+const TUint32 KHeapSizeMax		= ARM64_KHEAP_MAX;
 const TUint32 KSvDataSize		= KPageSize;	// .data/.bss stay in the image; one page keeps the kernel's data region non-empty
 // The bootstrap allocates its own pages below PA 2 GB (its linear map reaches only that far); the kernel gets the
 // whole bank up to the RAM top (RAM above 4 GB).
@@ -704,7 +712,13 @@ const u64 KBankCap				= 0x80000000UL;
 //    allocation after it (AllocPages: page directories, page tables, the super page) must lie below it;
 //  - every 2 MB of ROM takes one page table, and each one a slot of the PT0 window (KChunkSize >> KPageShift slots).
 // KBootReserve* = what the bootstrap's own allocations need after the ROM (pages / PT0 slots), measured with headroom.
-const u64 KBootReserveBytes		= 64 * KChunkSize;	// 128 MB of PA below 2 GB for the bootstrap's allocations
+#ifndef ARM64_BOOT_RESERVE		// recipes/kernel.sh BOOT_RESERVE: a small image on a board with little RAM needs less
+#define ARM64_BOOT_RESERVE (64 * KChunkSize)
+#endif
+#ifndef ARM64_ROM_SLACK			// recipes/kernel.sh ROM_SLACK: the ROM bank beyond 1.25 times its files
+#define ARM64_ROM_SLACK (16 * KChunkSize)
+#endif
+const u64 KBootReserveBytes		= ARM64_BOOT_RESERVE;	// 128 MB of PA below 2 GB for the bootstrap's allocations
 const u64 KBootReservePtSlots	= 192;				// PT0 slots for the non-ROM page tables: PD 3 + PT window 56 + PT info 2 + page array 8 + ~10 + 64 spares (64 overflowed once the ROM bank took its whole bound)
 extern "C" const TLinAddr EkernExportDir[], EkernExportDirCount;	// recipes/kernel.sh
 static u64 KUserRomSize;				// set in the bootstrap (UserRomBound)
@@ -784,7 +798,7 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 	const u64 files = _binary_romfiles_bin_start ? (u64)(_binary_romfiles_bin_end - _binary_romfiles_bin_start) : 0;
 	// 2026-12-10: the phone ROM used 1.02x its packed files (198 MB for 194 MB); 2x held back 224 MB of RAM from
 	// the kernel. 1.25x + 32 MB keeps a margin (an image that outgrows it stops with "ROM full", loudly).
-	const u64 need = (files + files / 4 + 16 * KChunkSize + KChunkMask) & ~(u64)KChunkMask;
+	const u64 need = (files + files / 4 + ARM64_ROM_SLACK + KChunkMask) & ~(u64)KChunkMask;
 	if (need < KUserRomSize) KUserRomSize = need;
 	}
 	if (ramTop < urPhys + KUserRomSize + KBootReserveBytes) Die("RAM too small for the ROM bank");
@@ -1202,3 +1216,26 @@ TInt NKern::BootAP(volatile SAPBootInfo* aInfo)
 	kputs("[smp] BootAP: cpu "); kputdec((u64)cpu); kputs(" is up on the kernel tables\n");
 	return KErrNone;
 	}
+
+#ifdef ARM64_HEADLESS
+/* ---- the interrupt list of the serial monitor (core os/src/phemon/phmon.h): the counts and handlers above. A board
+ * names its own lines with Arm64BoardIrqName. */
+#include <phmon.h>
+extern "C" const char* Arm64BoardIrqName(TInt aId) __attribute__((weak));
+extern "C" TInt PhMonBoardIrq(TPhMonIrq& aIrq)
+	{
+	for (TInt id = aIrq.iId < 0 ? 0 : aIrq.iId; id < 256; ++id)
+		{
+		const TBool bound = id >= 32 && id < 32 + KSpiCount && SpiHandlers[id - 32].iIsr;
+		if (!bound && !gIrqById[id])
+			continue;
+		const char* n = id == SYSTICK_INTID ? "system tick" : id == TIMESLICE_INTID ? "time slice" : id == RESCHED_IPI_VECTOR ? "reschedule"
+			: id == GENERIC_IPI_VECTOR ? "cross-CPU call" : &Arm64BoardIrqName ? Arm64BoardIrqName(id) : 0;
+		aIrq.iId = id; aIrq.iCount = gIrqById[id]; aIrq.iBound = bound || id < 32;
+		for (TInt c = 0; n && n[c] && c < (TInt)sizeof(aIrq.iName) - 1; ++c)
+			aIrq.iName[c] = (TText8)n[c];
+		return KErrNone;
+		}
+	return KErrNotFound;
+	}
+#endif

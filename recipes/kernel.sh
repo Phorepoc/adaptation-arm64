@@ -34,6 +34,11 @@
 # Paths: PHOREPOC_PDK, PHOREPOC_CORE, PHOREPOC_SYMBIAN, PHOREPOC_BUILD as the 32-bit recipe; PHOREPOC_KERNEL_LP64 = the
 # kernel-lp64 checkout (default: beside the pdk). ROMFILES (default $PHOREPOC_BUILD/rom/romfiles64.bin) is linked in
 # when it exists. MCPU (default cortex-a53: ARMv8.0, no LSE atomics).
+# TIER=kernel|files|network: a headless kernel with the serial monitor (core os/src/phemon), for the ROM of that tier;
+# kernel = without the local media stack. The board's board.env sees TIER and leaves its display, input and sound out.
+# KHEAP_MIN / KHEAP_MAX (bytes) = the kernel heap at boot and its reserved size; BOOT_RESERVE (bytes) = RAM the bootstrap
+# insists on beyond the ROM (default 128 MB); ROM_SLACK (bytes) = the ROM bank beyond 1.25 times its files (default 32 MB);
+# BUILD_ID = the text the monitor's "ver" shows. Unset = the full kernel.
 set -eu
 PDK="${PHOREPOC_PDK:?run it with phe image recipe kernel -b <board>}"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -70,6 +75,8 @@ chmod +x "$SHIM/cpp"
     -e "$KINC/kernel/exec_enum.h" -u "$KINC/kernel/exec_user.h" -k "$KINC/kernel/exec_kernel.h" )
 python3 "$HERE/os/tools/kernel/sop64_execs.py" "$EKA/kernel/execs.txt" "$KINC/kernel/exec_enum.h" "$KINC/kernel/sop64_execs.h"	# SoP64 S5: 32-bit slow-exec pointer args
 
+TIER="${TIER:-}"; TL=0
+case "$TIER" in "") ;; kernel) TL=1 ;; files) TL=2 ;; network) TL=3 ;; *) echo "kernel.sh: TIER=$TIER (kernel, files or network)" >&2; exit 1 ;; esac
 BOARD="${PHOREPOC_ARM64_BOARD:-}"
 BOARD_HEADER=""; BOARD_DEFS=""; BOARD_CFLAGS=""; BOARD_SRCS=""; BOARD_RENFILES=""; BOARD_OBJS=""; LOAD_PA=""; BOOTCFG_OFF=""
 BOOT_S="$A/bootstrap/boot.S"; SMP_S="$A/bootstrap/smp_entry.S"; LINK_LD="$A/bootstrap/link.ld"
@@ -85,6 +92,11 @@ DEFS="-D__CPU_ARM64 -D__GCC32__ -D__EPOC32__ -D__SYMBIAN32__ -D__KERNEL_MODE__ -
       -D__SMP__ -DMONITOR_THREAD_CPU_TIME -D__MEMMODEL_FLEXIBLE__ -DMM_FLEXIBLE"
 [ -z "$BOARD_HEADER" ] || DEFS="$DEFS -DPHE_ABOOT_BOARD=$(basename "$BOARD_HEADER") -I$(dirname "$BOARD_HEADER") $BOARD_DEFS"
 case "${BOOTCFG_OFF:-0}" in 0|0x0) ;; *) DEFS="$DEFS -DPHE_BOOTCFG_OFF=$BOOTCFG_OFF" ;; esac	# the board code reads the word at __bootcfg
+[ -z "$TIER" ] || DEFS="$DEFS -DARM64_HEADLESS=$TL -I$PHOREPOC_CORE/os/src/phemon"
+[ -z "${KHEAP_MIN:-}" ] || DEFS="$DEFS -DARM64_KHEAP_MIN=$KHEAP_MIN"
+[ -z "${KHEAP_MAX:-}" ] || DEFS="$DEFS -DARM64_KHEAP_MAX=$KHEAP_MAX"
+[ -z "${BOOT_RESERVE:-}" ] || DEFS="$DEFS -DARM64_BOOT_RESERVE=$BOOT_RESERVE"
+[ -z "${ROM_SLACK:-}" ] || DEFS="$DEFS -DARM64_ROM_SLACK=$ROM_SLACK"
 MM="-I $A/mm -I $EKA/include/memmodel/epoc/flexible -I $EKA/memmodel/epoc/flexible -I $EKA/memmodel/epoc/flexible/mmu \
     -I $EKA/include/memmodel/epoc/mmubase -I $EKA/memmodel/epoc/mmubase"
 INCS="-I $A/nkern/arm64smp -I $EKA/include/nkernsmp -I $EKA/include -I $EKA/include/kernel -I $A/kernel \
@@ -133,10 +145,16 @@ ADDONS
 fi
 # the local-media stack, unmodified, entry points renamed (started by board/am_media.cpp)
 MED="-I $EKA/drivers/locmedia -I $EKA/drivers/locmedia/traces -I $EKA/include/drivers"
+if [ "$TL" != 1 ]; then
 cc "$OBJ/k" "$MED -DInitExtension=InitExtension_locmedia -DKernelModuleEntry=KernelModuleEntry_locmedia -DCreateLogicalDevice=CreateLogicalDevice_locmedia" "$EKA/drivers/locmedia/locmedia.cpp"
 cc "$OBJ/k" "$MED" "$EKA/drivers/locmedia/dmasupport.cpp"
 cc "$OBJ/k" "$MED -DInitExtension=InitExtension_medint -DKernelModuleEntry=KernelModuleEntry_medint -DCreatePhysicalDevice=CreatePhysicalDevice_medint" "$EKA/drivers/medint/iram.cpp"
 cc "$OBJ/k" "$MED" "$A/board/am_media.cpp"
+fi
+if [ "$TL" -gt 0 ]; then
+  cc "$OBJ/k" "-fno-access-control -DPHMON_BUILD=\"${BUILD_ID:-unnamed}\"" "$PHOREPOC_CORE/os/src/phemon/kernel/phmon_kernel.cpp"
+  cc "$OBJ/k" "" "$A/board/am_headless.cpp"
+fi
 cc "$OBJ/k" "" "$A/board/am_power.cpp"
 [ "$fails" = 0 ] || { echo "kernel.sh: $fails kernel files failed (logs in $OBJ/k)"; exit 1; }
 # what ekern.exe exports to the drivers that are files (.ldd, .pdd): the frozen ordinals of the 2010 kernel, then this
