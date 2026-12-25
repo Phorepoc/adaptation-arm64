@@ -41,8 +41,10 @@ public:
 		extern TBool Arm64DeliberateRestartRequested;
 		if (!off && Arm64DeliberateRestartRequested && &Arm64BoardRestartDeliberate)
 			Arm64BoardRestartDeliberate();
+#ifndef ARM64_HEADLESS		// a headless image logs to the serial line only: nothing to flush, PSCI SYSTEM_RESET below
 		if (!off)
 			Arm64BoardFatal((const char*)KRestart().Ptr(), KRestart().Length(), 0);
+#endif
 #ifdef PHE_BOARD_OFF_RESETS
 		// a board whose trial boots must return to its loader's default image (PHE_BOARD_OFF_RESETS): a switch-off
 		// resets too (log flushed, PSCI SYSTEM_RESET); PSCI SYSTEM_OFF would leave the device off until someone
