@@ -24,6 +24,11 @@ range, devices) in the board repositories.
   (`boot_hooks.inc`) take a SoC's `soc_boot.inc` and a board's `board_boot.inc` from the board layer's include path:
   `EL2_SETUP` (the EL2 state the firmware leaves UNKNOWN), `BOOT_EXTRA_MAPS` (more 1 GB blocks in the first tables)
   and `BOOT_MARK n` (progress marks before the console). The link address is the board's `LOAD_PA`.
+- `os/kernel/arm64/hyp/` -- virtual machines: the resident EL2 part (`el2.S`, installed on every CPU the loader starts at
+  EL2; passive until a guest runs), the arm64 back end of kernel-lp64's virtual machine interface (`hv_arm64.cpp`), the
+  stage 2 tables (`stage2.h`) and the guest's GICv2 (`vgic2.h`); the last two have a host test, `tests/hyp/run.sh`. A
+  board whose GICv2 has the virtualization extensions defines `BOARD_GICH_PA` and `BOARD_GICV_PA` in its header and maps
+  GICH in `KBoardMaps`; without them, or entered at EL1, the kernel reports that it cannot run guests.
 - `os/kernel/arm64/efi/` -- a UEFI loader (`loader.c`) and the ELF-to-PE step for it (`elf2pe.py`).
 - `recipes/kernel.sh` -- the build.
 

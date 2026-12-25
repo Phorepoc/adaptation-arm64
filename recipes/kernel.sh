@@ -89,7 +89,7 @@ MM="-I $A/mm -I $EKA/include/memmodel/epoc/flexible -I $EKA/memmodel/epoc/flexib
     -I $EKA/include/memmodel/epoc/mmubase -I $EKA/memmodel/epoc/mmubase"
 INCS="-I $A/nkern/arm64smp -I $EKA/include/nkernsmp -I $EKA/include -I $EKA/include/kernel -I $A/kernel \
       -I $EKA/include/memmodel/epoc $MM -I $EKA/memmodel/epoc -I $EKA/klib -I $EKA/common \
-      -I $KHS/halservices/hal/inc -I $KINC -I $KINC/kernel -I $LPK -I $A/board"
+      -I $KHS/halservices/hal/inc -I $KINC -I $KINC/kernel -I $LPK -I $KLP/os/kernel/hv -I $A/hyp -I $A/board"
 PRE="-include $A/port_prelude.h -include $A/arm64_cpu.h -include e32def.h"
 OBJ="$KOUT/obj"; rm -rf "$OBJ"; mkdir -p "$OBJ/k" "$OBJ/b"
 fails=0
@@ -119,6 +119,8 @@ done
 cp "$PHOREPOC_CORE/os/toolchain/shims/nkernsmp_board/nk_bal.cpp" "$EKA/nkernsmp/nk_bal.cpp"
 cc "$OBJ/k" "" "$EKA/nkernsmp/nk_bal.cpp"
 for b in "$A"/nkern/arm64smp/*.cpp "$A"/backend/*.cpp "$LPK/p64loader.cpp"; do cc "$OBJ/k" "" "$b"; done
+# virtual machines: the arm64 back end and the driver (kernel-lp64 os/kernel/hv; an older kernel-lp64 has none)
+if [ -d "$KLP/os/kernel/hv" ]; then for b in "$A"/hyp/*.cpp "$KLP"/os/kernel/hv/*.cpp; do [ ! -f "$b" ] || cc "$OBJ/k" "" "$b"; done; fi
 # architecture-level kernel addons (PHOREPOC_KERNEL_ADDONS = "path[:flags]|path[:flags]", set by the image recipe from
 # the board's REPOS -- e.g. the 32-bit app support's kernel half); compiled like the core (its flags last: e.g. a newer
 # -std for code that includes no kernel header), linked into the kernel object. The kernel reaches them only through
@@ -168,6 +170,7 @@ fi
 [ "$fails" = 0 ] || { echo "kernel.sh: $fails board files failed (logs in $OBJ/b)"; exit 1; }
 AS="${TC}gcc -mcpu=${MCPU:-cortex-a53} -mno-outline-atomics $BOARD_DEFS -c"
 $AS "$A/nkern/vectors.S" -o "$OBJ/b/vectors.o"
+$AS "$A/hyp/el2.S" -o "$OBJ/b/el2.o"	# the resident EL2 part, called by the bootstrap when the loader enters at EL2
 $AS "$SMP_S" -o "$OBJ/b/smp_entry.o"
 $AS "$BOOT_S" -o "$OBJ/b/boot.o"
 ROMO=""

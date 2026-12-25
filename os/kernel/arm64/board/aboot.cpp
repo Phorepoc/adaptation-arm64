@@ -223,6 +223,25 @@ static void gic_init_cpu(TInt cpu)
 	__asm__ __volatile__("msr S3_0_C12_C12_7, %0; isb" : : "r"(1UL));
 	}
 #endif
+// the virtual machine back end (hyp/hv_arm64.cpp): a private interrupt on or off on this CPU, and where the interrupt
+// controller's virtualization extensions are (a board header with a GICv2 that has them defines BOARD_GICH_PA and
+// BOARD_GICV_PA and maps GICH in KBoardMaps)
+extern "C" void Arm64PpiEnable(TInt aIntId, TBool aOn)
+	{
+#ifdef PHE_GICV2
+	R32(gicd, aOn ? 0x100 : 0x180) = 1u << aIntId;			// GICD_ISENABLER0 / ICENABLER0 (banked)
+#endif
+	__asm__ __volatile__("dsb sy" : : : "memory");
+	}
+extern "C" TBool Arm64GicVirt(TLinAddr& aGich, TPhysAddr& aGicv)
+	{
+#ifdef BOARD_GICH_PA
+	aGich = PA2VA(BOARD_GICH_PA); aGicv = BOARD_GICV_PA;
+	return TRUE;
+#else
+	return FALSE;
+#endif
+	}
 // xa_variant.cpp A::Init1 -> here, after NTimerQ::Init1: the tick starts; IRQs stay masked until the kernel opens them
 extern "C" void Arm64_StartTick(TInt aPeriodUs)
 	{

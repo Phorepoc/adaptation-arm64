@@ -32,6 +32,7 @@ entry:
     b.ne    at_el1
     /* EL2 -> EL1: AArch64 EL1, no traps of EL1 timer/counter, EL1h with DAIF masked */
     EL2_SETUP
+    bl      hyp_install_boot            /* the resident EL2 part (hyp/el2.S); clobbers x1-x5, x30 */
     mov     x1, #0x3c5                  /* SPSR: DAIF + EL1h */
     msr     spsr_el2, x1
     adr     x1, at_el1

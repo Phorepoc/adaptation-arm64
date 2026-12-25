@@ -17,6 +17,7 @@ secondary_entry:
     cmp     x1, #2
     b.ne    1f
     EL2_SETUP
+    bl      hyp_install_ap              /* the resident EL2 part (hyp/el2.S); clobbers x1-x5, x30 */
     mov     x1, #0x3c5
     msr     spsr_el2, x1
     adr     x1, 1f

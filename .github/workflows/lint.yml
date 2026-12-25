@@ -21,6 +21,8 @@ jobs:
           rc=0
           for f in $(git ls-files '*.sh'); do bash -n "$f" || rc=1; done
           exit $rc
+      - name: The hypervisor's host test
+        run: sh tests/hyp/run.sh
       - name: Every source file states its licence
         run: |
           missing=$(git ls-files '*.c' '*.cpp' '*.h' '*.hrh' '*.inl' '*.py' '*.sh' '*.mmp' '*.go' '*.S' '*.s' \
