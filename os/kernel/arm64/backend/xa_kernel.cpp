@@ -190,6 +190,9 @@ void DThread::EpocThreadFunction(TAny* aPtr)
 class DArm64PlatThread : public DMemModelThread
 	{
 public:
+	// kernel/arm/ckernel.cpp ~DArmPlatThread: gives back the thread's own message (256 bytes of MsgChunk, which holds 8192:
+	// without it the kernel could create no thread any more after about 8000), its handles and its extra context
+	virtual ~DArm64PlatThread() { DThread::Destruct(); }
 	virtual TInt Context(TDes8& aDes) { aDes.SetLength(0); return KErrNotSupported; }	// TODO
 	// memmodel/epoc/flexible/x86/xkernel.cpp (EPL-1.0) SetupContext: the thread runs in its process's space
 	virtual TInt SetupContext(SThreadCreateInfo&)
