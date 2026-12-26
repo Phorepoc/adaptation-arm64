@@ -24,13 +24,19 @@ range, devices) in the board repositories.
   (`boot_hooks.inc`) take a SoC's `soc_boot.inc` and a board's `board_boot.inc` from the board layer's include path:
   `EL2_SETUP` (the EL2 state the firmware leaves UNKNOWN), `BOOT_EXTRA_MAPS` (more 1 GB blocks in the first tables)
   and `BOOT_MARK n` (progress marks before the console). The link address is the board's `LOAD_PA`.
-- `os/kernel/arm64/hyp/` -- virtual machines: the resident EL2 part (`el2.S`, installed on every CPU the loader starts at
-  EL2; passive until a guest runs), the arm64 back end of kernel-lp64's virtual machine interface (`hv_arm64.cpp`), the
-  stage 2 tables (`stage2.h`) and the guest's GICv2 (`vgic2.h`); the last two have a host test, `tests/hyp/run.sh`. A
-  board whose GICv2 has the virtualization extensions defines `BOARD_GICH_PA` and `BOARD_GICV_PA` in its header and maps
-  GICH in `KBoardMaps`; without them, or entered at EL1, the kernel reports that it cannot run guests.
+- `os/kernel/arm64/hyp/el2.S` -- the only part of virtual machines that is in the kernel image: what a CPU keeps at EL2 when the
+  loader starts it there (vectors, a map of the RAM, the world switch), installed by the bootstrap, passive until a guest runs.
+- `os/drivers/hv/` -- everything else of virtual machines, as driver files that a monitor program loads and frees: `phehv_arm64.pdd`
+  (`hv_arm64.cpp`, the stage 2 tables `stage2.h`, the guest's GICv2 `vgic2.h`), the arm64 back end of kernel-lp64's `phehv.ldd`; and
+  `phehvtest.ldd` (`selftest.cpp`, `selftest_guest.S`), its test, not for normal images. `tests/hyp/run.sh` tests the pure logic on the
+  host. A board whose GICv2 has the virtualization extensions defines `BOARD_GICH_PA` and `BOARD_GICV_PA` in its header and maps GICH
+  in `KBoardMaps`; without them, or entered at EL1, the driver refuses the machine.
 - `os/kernel/arm64/efi/` -- a UEFI loader (`loader.c`) and the ELF-to-PE step for it (`elf2pe.py`).
-- `recipes/kernel.sh` -- the build.
+- `os/kernel/arm64/ekern_additions.txt` -- what the kernel exports after the ordinals of the 2010 kernel, append-only.
+- `recipes/kernel.sh` -- the build. It also writes the kernel's export list and compiler flags for
+- `recipes/driver.sh` -- the build of a kernel driver as a file (`.ldd`, `.pdd`): a 64-bit image that imports `ekern.exe` by ordinal, which
+  `User::LoadLogicalDevice` and `User::LoadPhysicalDevice` load from the ROM file system or a drive. Such a driver needs no place in the
+  kernel image and no hook in the board core.
 
 ## The build and the board layer
 

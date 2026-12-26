@@ -1,7 +1,7 @@
 // Copyright The Phorepoc Authors
 // SPDX-License-Identifier: EPL-2.0
-// selftest.cpp -- the hypervisor's own test (HvArchSelfTest; phevmm --selftest): runs selftest_guest.S on 1 and on 2 vCPUs
-// through the architecture interface, with no driver and no monitor program. It checks device exits, the virtual timer,
+// selftest.cpp -- phehvtest.ldd, the test of the arm64 back end (phevmm --selftest; not in a normal image), loaded in place of
+// phehv.ldd: runs selftest_guest.S on 1 and on 2 vCPUs straight through phehv_arch.h, with no monitor program. It checks device exits, the virtual timer,
 // FP state, interrupts between vCPUs and that a guest that never exits loses its processor at the end of its timeslice.
 // "[hv] SELFTEST PASS" in the kernel's log at the end.
 // Provenance: derived: new code (Phorepoc).
@@ -9,7 +9,8 @@
 #include <platform.h>
 
 extern "C" const TUint8 hv_guest1_start[], hv_guest1_end[];
-extern "C" void kputs(const char* s);
+static void kputs(const char* s) { Kern::Printf("%s", s); }
+static DHvArch* Arch;
 
 const TInt KRam = 0x100000;
 const TUint64 KGpa = 0x40000000;
@@ -35,7 +36,6 @@ static void Char(char c)
 	// with one vCPU, the guest spins 250 ms with no exit of its own between these two lines
 	if (LineLen > 5 && Line[3] == 'F' && Line[4] == 'P') { HogMark = Hogged; IrqMark = IrqExits(); }
 	if (LineLen > 5 && Line[3] == 'D' && Line[4] == 'O') { HogSpan = Hogged - HogMark; IrqSpan = IrqExits() - IrqMark; }
-	Line[LineLen++] = '\n'; Line[LineLen] = 0;
 	kputs(Line);
 	LineLen = 0;
 	}
@@ -95,7 +95,7 @@ static TInt Start(TThreadFunction aFn, TAny* aArg, const TDesC& aName)
 static TInt One(TInt aCpus, TLinAddr aRam, TPhysAddr* aPages)
 	{
 	TInt r;
-	DHvMachine* m = HvArchNewMachine(KRam, r);
+	DHvMachine* m = Arch->NewMachine(KRam, r);
 	if (!m) return r;
 	memcpy((TAny*)aRam, hv_guest1_start, hv_guest1_end - hv_guest1_start);
 	r = m->MapMemory(KGpa, aPages, KRam >> 12, 0);
@@ -127,9 +127,8 @@ static TInt One(TInt aCpus, TLinAddr aRam, TPhysAddr* aPages)
 static TInt Test()
 	{
 	THvCaps c;
-	HvArchCaps(c);
-	Kern::Printf("[hv] caps: arch %d why %d vcpus %d physbits %d lines %d", c.iArch, c.iWhy, c.iMaxVcpus, c.iPhysBits, c.iIrqLines);
-	if (c.iArch == EHvArchNone) { kputs("[hv] SELFTEST SKIP: no hypervisor on this machine\n"); return c.iWhy; }
+	Arch->Caps(c);
+	Kern::Printf("[hv] caps: arch %d vcpus %d physbits %d lines %d", c.iArch, c.iMaxVcpus, c.iPhysBits, c.iIrqLines);
 	Passes = Fails = LineLen = 0;
 	TAny* mem = Kern::AllocZ(KRam + 0x1000);
 	TPhysAddr* pages = (TPhysAddr*)Kern::Alloc((KRam >> 12) * sizeof(TPhysAddr));
@@ -146,13 +145,13 @@ static TInt Test()
 	Kern::Printf("[hv] one vCPU: %d, %d checks; two vCPUs: %d, %d checks; failures %d", r1, p1, r2, Passes - p1, Fails);
 	NKern::ThreadSetCpuAffinity(NKern::CurrentThread(), old);
 	const TBool ok = r1 == 0 && r2 == 0 && p1 == 3 && Passes == 7 && span > 0 && irqs >= 2 && !Fails;
-	kputs(ok ? "[hv] SELFTEST PASS\n" : "[hv] SELFTEST BAD\n");
+	kputs(ok ? "[hv] SELFTEST PASS" : "[hv] SELFTEST BAD");
 	// (threads that did not end may still use the memory)
 	if (r1 != KErrTimedOut && r2 != KErrTimedOut) { Kern::Free(mem); Kern::Free(pages); }
 	return ok ? KErrNone : KErrGeneral;
 	}
 
-extern "C" TInt HvArchSelfTest()
+static TInt Run()
 	{
 	static TUint32 busy;		// (its state is static; after a run that hung it stays busy)
 	if (__atomic_exchange_n(&busy, 1, __ATOMIC_SEQ_CST)) return KErrInUse;
@@ -160,3 +159,29 @@ extern "C" TInt HvArchSelfTest()
 	if (Ended == 0 || Ended >= 6 || r != KErrGeneral) __atomic_store_n(&busy, 0, __ATOMIC_SEQ_CST);
 	return r;
 	}
+
+class DHvTestChannel : public DLogicalChannelBase
+	{
+public:
+	TInt DoCreate(TInt, const TDesC8*, const TVersion&)
+		{ return Kern::CurrentThreadHasCapability(ECapabilityWriteDeviceData, __PLATSEC_DIAGNOSTIC_STRING("Checked by PheHvTest")) ? KErrNone : KErrPermissionDenied; }
+	TInt Request(TInt, TAny*, TAny*)
+		{
+		NKern::ThreadEnterCS();
+		Arch = (DHvArch*)iPdd;
+		const TInt r = Run();
+		NKern::ThreadLeaveCS();
+		return r;
+		}
+	};
+
+class DHvTestDevice : public DLogicalDevice
+	{
+public:
+	DHvTestDevice() { iVersion = TVersion(KHvVersion, 0, 0); iParseMask = KDeviceAllowPhysicalDevice; }
+	TInt Install() { return SetName(&KPheHvName); }
+	void GetCaps(TDes8& aDes) const { TPckgBuf<TVersion> b(iVersion); Kern::InfoCopy(aDes, b); }
+	TInt Create(DLogicalChannelBase*& aChannel) { aChannel = new DHvTestChannel; return aChannel ? KErrNone : KErrNoMemory; }
+	};
+
+DECLARE_STANDARD_LDD() { return new DHvTestDevice; }

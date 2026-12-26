@@ -1,0 +1,21 @@
+# Copyright The Phorepoc Authors
+# SPDX-License-Identifier: EPL-2.0
+# ekern_additions.txt -- what the arm64 kernel exports after the 1195 ordinals of the 2010 kernel (eabi/ekernsmp.def), for
+# drivers that are files. One symbol per line, ordinal = its place; APPEND ONLY: a driver holds the ordinals.
+# 1. Functions the 2010 kernel exports, under their LP64 names (TUint32 is unsigned int here, TPhysAddr 64-bit, size_t 64-bit)
+_ZN4Kern11ChunkCreateERK16TChunkCreateInfoRP6DChunkRmRj
+_ZN4Kern20ChunkPhysicalAddressEP6DChunkiiRmRjRyPy
+_ZN5DBasenwEm
+_Znwm
+_ZN5NKern5SleepEj
+_ZN5NKern14TimesliceTicksEj
+_ZN5NKern20ThreadSetCpuAffinityEP7NThreadj
+# 2. This architecture. send_resched_ipi: a rescheduling interrupt for one CPU, also when no thread there wants it (a driver that
+#    needs another CPU's attention). Arm64PpiEnable: a CPU's private interrupt on or off (Interrupt:: covers the shared ones).
+#    Arm64GicVirt: where the board's interrupt controller has its virtualization registers. HypPresent, HypCall: what the
+#    bootstrap left at EL2, and a call to it.
+send_resched_ipi
+Arm64PpiEnable
+Arm64GicVirt
+HypPresent
+HypCall

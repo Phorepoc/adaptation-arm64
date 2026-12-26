@@ -1,8 +1,9 @@
 // Copyright The Phorepoc Authors
 // SPDX-License-Identifier: EPL-2.0
-// hv_arm64.cpp -- the arm64 back end of the virtual machine driver (kernel-lp64 os/kernel/hv/phehv_arch.h): everything of
-// a virtual machine that is Arm and can run at EL1. The world switch itself is el2.S. Target: ARMv8.0 (no VHE), GICv2
-// with the virtualization extensions.
+// hv_arm64.cpp -- phehv_arm64.pdd, "PheHv.Arm64": the arm64 back end of the virtual machine driver (kernel-lp64
+// os/drivers/hv/phehv_arch.h): everything of a virtual machine that is Arm and can run at EL1. The world switch itself is
+// the resident EL2 part (os/kernel/arm64/hyp/el2.S), which only the bootstrap can install. Target: ARMv8.0 (no VHE), GICv2
+// with the virtualization extensions. A driver file, loaded on demand: the kernel does not know it.
 //
 // One Run = a loop in the caller's thread: put the pending interrupts into the list registers, switch to the guest with
 // interrupts masked, come back (a physical interrupt always ends the run; it is taken here as soon as interrupts are
@@ -18,11 +19,10 @@
 #include "vgic2.h"
 #include <platform.h>
 
-extern "C" void send_resched_ipi(TInt aCpu);
-extern "C" {
-// the board's interrupt controller (board/aboot.cpp): FALSE = no virtualization extensions known
-TBool Arm64GicVirt(TLinAddr& aGich, TPhysAddr& aGicv) __attribute__((weak));
-void Arm64PpiEnable(TInt aIntId, TBool aOn) __attribute__((weak));		// on this CPU
+extern "C" {			// what the kernel exports for this driver (os/kernel/arm64/ekern_additions.txt)
+void send_resched_ipi(TInt aCpu);
+TBool Arm64GicVirt(TLinAddr& aGich, TPhysAddr& aGicv);	// FALSE = this board's interrupt controller has no such registers
+void Arm64PpiEnable(TInt aIntId, TBool aOn);			// on this CPU
 }
 
 const TInt KPpiMaintenance = 25, KPpiHypTimer = 26, KPpiVirtTimer = 27;
@@ -114,7 +114,6 @@ private:
 
 static TInt HvReady()
 	{
-	if (!&Arm64GicVirt || !&Arm64PpiEnable) return KErrNotSupported;
 	if (Gich) return KErrNone;
 	const TInt n = NKern::NumberOfCpus();
 	TInt present = 0;
@@ -135,19 +134,24 @@ static TInt HvReady()
 	return KErrNone;
 	}
 
-extern "C" void HvArchCaps(THvCaps& aCaps)
+class DArmArch : public DHvArch
+	{
+public:
+	void Caps(THvCaps& aCaps);
+	DHvMachine* NewMachine(TUint64 aRamBytes, TInt& aError);
+	};
+
+void DArmArch::Caps(THvCaps& aCaps)
 	{
 	memclr(&aCaps, sizeof(aCaps));
 	aCaps.iVersion = KHvVersion;
-	aCaps.iWhy = HvReady();
-	if (aCaps.iWhy != KErrNone) return;
 	aCaps.iArch = EHvArchArm64;
 	aCaps.iMaxVcpus = KHvMaxVcpus;
 	aCaps.iPhysBits = 39;
 	aCaps.iIrqLines = KVgicIrqs - 32;
 	}
 
-extern "C" DHvMachine* HvArchNewMachine(TUint64 aRamBytes, TInt& aError)
+DHvMachine* DArmArch::NewMachine(TUint64 aRamBytes, TInt& aError)
 	{
 	aError = HvReady();
 	if (aError != KErrNone) return NULL;
@@ -607,3 +611,32 @@ TInt DArmVcpu::Run(THvExit& aExit)
 	aExit.iPc = iG->iPc;
 	return KErrNone;
 	}
+
+// ---- the driver
+
+class DHvArmDevice : public DPhysicalDevice
+	{
+public:
+	DHvArmDevice() { iVersion = TVersion(KHvVersion, 0, 0); }
+	~DHvArmDevice();
+	TInt Install() { _LIT(KName, "PheHv.Arm64"); return SetName(&KName); }
+	void GetCaps(TDes8& aDes) const { TPckgBuf<TVersion> b(iVersion); Kern::InfoCopy(aDes, b); }
+	TInt Create(DBase*& aChannel, TInt, const TDesC8*, const TVersion&) { aChannel = new DArmArch; return aChannel ? KErrNone : KErrNoMemory; }
+	TInt Validate(TInt, const TDesC8*, const TVersion&) { return HvReady(); }
+	};
+
+DHvArmDevice::~DHvArmDevice()
+	{	// no channel is left. The interrupts that ended runs go quiet before the code does
+	const TInt n = NKern::NumberOfCpus();
+	const TUint32 old = NKern::ThreadSetCpuAffinity(NKern::CurrentThread(), 0);
+	for (TInt i = 0; i < n; ++i)
+		{
+		if (!(PpiOn & (1u << i))) continue;
+		NKern::ThreadSetCpuAffinity(NKern::CurrentThread(), i);
+		Arm64PpiEnable(KPpiMaintenance, FALSE);
+		Arm64PpiEnable(KPpiHypTimer, FALSE);
+		}
+	NKern::ThreadSetCpuAffinity(NKern::CurrentThread(), old);
+	}
+
+DECLARE_STANDARD_PDD() { return new DHvArmDevice; }

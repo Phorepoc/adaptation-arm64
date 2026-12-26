@@ -89,7 +89,7 @@ MM="-I $A/mm -I $EKA/include/memmodel/epoc/flexible -I $EKA/memmodel/epoc/flexib
     -I $EKA/include/memmodel/epoc/mmubase -I $EKA/memmodel/epoc/mmubase"
 INCS="-I $A/nkern/arm64smp -I $EKA/include/nkernsmp -I $EKA/include -I $EKA/include/kernel -I $A/kernel \
       -I $EKA/include/memmodel/epoc $MM -I $EKA/memmodel/epoc -I $EKA/klib -I $EKA/common \
-      -I $KHS/halservices/hal/inc -I $KINC -I $KINC/kernel -I $LPK -I $KLP/os/kernel/hv -I $A/hyp -I $A/board"
+      -I $KHS/halservices/hal/inc -I $KINC -I $KINC/kernel -I $LPK -I $A/board"
 PRE="-include $A/port_prelude.h -include $A/arm64_cpu.h -include e32def.h"
 OBJ="$KOUT/obj"; rm -rf "$OBJ"; mkdir -p "$OBJ/k" "$OBJ/b"
 fails=0
@@ -119,8 +119,6 @@ done
 cp "$PHOREPOC_CORE/os/toolchain/shims/nkernsmp_board/nk_bal.cpp" "$EKA/nkernsmp/nk_bal.cpp"
 cc "$OBJ/k" "" "$EKA/nkernsmp/nk_bal.cpp"
 for b in "$A"/nkern/arm64smp/*.cpp "$A"/backend/*.cpp "$LPK/p64loader.cpp"; do cc "$OBJ/k" "" "$b"; done
-# virtual machines: the arm64 back end and the driver (kernel-lp64 os/kernel/hv; an older kernel-lp64 has none)
-if [ -d "$KLP/os/kernel/hv" ]; then for b in "$A"/hyp/*.cpp "$KLP"/os/kernel/hv/*.cpp; do [ ! -f "$b" ] || cc "$OBJ/k" "" "$b"; done; fi
 # architecture-level kernel addons (PHOREPOC_KERNEL_ADDONS = "path[:flags]|path[:flags]", set by the image recipe from
 # the board's REPOS -- e.g. the 32-bit app support's kernel half); compiled like the core (its flags last: e.g. a newer
 # -std for code that includes no kernel header), linked into the kernel object. The kernel reaches them only through
@@ -141,6 +139,20 @@ cc "$OBJ/k" "$MED -DInitExtension=InitExtension_medint -DKernelModuleEntry=Kerne
 cc "$OBJ/k" "$MED" "$A/board/am_media.cpp"
 cc "$OBJ/k" "" "$A/board/am_power.cpp"
 [ "$fails" = 0 ] || { echo "kernel.sh: $fails kernel files failed (logs in $OBJ/k)"; exit 1; }
+# what ekern.exe exports to the drivers that are files (.ldd, .pdd): the frozen ordinals of the 2010 kernel, then this
+# architecture's additions (append-only, the reasons in the file) -> ekern.lp64.def for the drivers' build
+# (recipes/driver.sh) and the export directory the loader reads (board/aboot.cpp, the primary image's header)
+grep -v '^#\|^[[:space:]]*$' "$A/ekern_additions.txt" > "$KOUT/ekern.add"
+EXPDEFINED="$KOUT/ekern.defined"
+${TC}nm --defined-only -g "$OBJ"/k/*.o | awk 'NF == 3 {print $3}' | sort -u > "$KOUT/ekern.syms"
+{ sed 's/^[[:space:]]*\([^[:space:]]*\).*/\1/' "$EKA/eabi/ekernsmp.def"; } | tr -d '\r' | sort -u | comm -12 - "$KOUT/ekern.syms" > "$EXPDEFINED"
+cat "$KOUT/ekern.add" >> "$EXPDEFINED"
+python3 "$PDK/tools/emitter/lp64_def.py" "$EKA/eabi/ekernsmp.def" "$EXPDEFINED" "$KOUT/ekern.lp64.def" "$KOUT/ekern.add"
+{ printf '\t.section .rodata\n\t.balign 8\n\t.global EkernExportDir, EkernExportDirCount\nEkernExportDir:\n'
+  sed 's/^-$/0/; s/^/\t.quad /' "$KOUT/ekern.lp64.def"
+  printf 'EkernExportDirCount:\n\t.quad (. - EkernExportDir) / 8\n'; } > "$KOUT/ekern_exports.S"
+${TC}gcc -c "$KOUT/ekern_exports.S" -o "$OBJ/k/ekern_exports.o"
+{ declare -p CXX DEFS INCS PRE MED; echo "MCPU=${MCPU:-cortex-a53}"; } > "$KOUT/driver.env"
 ${TC}ld -r -o "$KOUT/arm64-kernel.o" "$OBJ"/k/*.o
 ${TC}nm -u "$KOUT/arm64-kernel.o" | awk '{print $2}' | ${TC}c++filt | sort -u > "$KOUT/arm64-kernel.undefined"
 echo "arch kernel object ok: $(stat -c %s "$KOUT/arm64-kernel.o") bytes, $(wc -l < "$KOUT/arm64-kernel.undefined") symbols for the board ($(( $(date +%s) - t0 )) s)"
@@ -171,7 +183,6 @@ fi
 AS="${TC}gcc -mcpu=${MCPU:-cortex-a53} -mno-outline-atomics $BOARD_DEFS -c"
 $AS "$A/nkern/vectors.S" -o "$OBJ/b/vectors.o"
 $AS "$A/hyp/el2.S" -o "$OBJ/b/el2.o"	# the resident EL2 part, called by the bootstrap when the loader enters at EL2
-$AS "$A/hyp/selftest_guest.S" -o "$OBJ/b/hv_guest.o"
 $AS "$SMP_S" -o "$OBJ/b/smp_entry.o"
 $AS "$BOOT_S" -o "$OBJ/b/boot.o"
 ROMO=""

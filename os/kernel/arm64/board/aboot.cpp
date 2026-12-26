@@ -706,6 +706,7 @@ const u64 KBankCap				= 0x80000000UL;
 // KBootReserve* = what the bootstrap's own allocations need after the ROM (pages / PT0 slots), measured with headroom.
 const u64 KBootReserveBytes		= 64 * KChunkSize;	// 128 MB of PA below 2 GB for the bootstrap's allocations
 const u64 KBootReservePtSlots	= 192;				// PT0 slots for the non-ROM page tables: PD 3 + PT window 56 + PT info 2 + page array 8 + ~10 + 64 spares (64 overflowed once the ROM bank took its whole bound)
+extern "C" const TLinAddr EkernExportDir[], EkernExportDirCount;	// recipes/kernel.sh
 static u64 KUserRomSize;				// set in the bootstrap (UserRomBound)
 const u32 KHelloCodeOffset		= 0x10000;
 const u32 KSecondCodeOffset		= 0x40000;	// the second EXE
@@ -918,8 +919,10 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 	k.iTotalDataSize = KSvDataSize;
 	k.iHeapSizeMin = (TInt)heap; k.iHeapSizeMax = KHeapSizeMax; k.iStackSize = KInitStackSize;
 	k.iFlags = KRomImageFlagPrimary;
+	k.iExportDir = (TLinAddr)EkernExportDir;		// for the loader: a driver file imports the kernel by ordinal
+	k.iExportDirCount = (TInt)EkernExportDirCount;
 	k.iPriority = EPrioritySupervisor;
-	k.iS.iCaps[0] = 0xFFFFFFFFu; k.iS.iCaps[1] = 0xFFFFFFFFu;
+	k.iS.iCaps[0] = KP64RomAllCaps; k.iS.iCaps[1] = 0;	// every defined one: a driver file must have at least these (the loader)
 	k.iHardwareVariant = 0x01000000u;
 	rec.iPrimaryEntry.iSize = (TUint32)romSize;
 	rec.iPrimaryEntry.iAddressLin = RomVa(&rec.iPrimary);
