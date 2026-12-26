@@ -483,6 +483,30 @@ extern "C" void irq_dispatch(const u64* aFrame)	// (vectors.S passes the saved f
 		}
 	}
 
+#if defined(ARM64_HEADLESS)
+// The end of a kernel crash, after the report: with ARM64_CRASH_RESTART=N (recipes/kernel.sh CRASH_RESTART; seconds) the
+// board restarts through PSCI, so that a machine nobody watches comes back by itself; 0 = it stays stopped.
+#ifndef ARM64_CRASH_RESTART
+#define ARM64_CRASH_RESTART 0
+#endif
+static void CrashRestart()
+	{
+	if (ARM64_CRASH_RESTART <= 0)
+		{ kputs("CRASH: stopped (CRASH_RESTART=0)\n"); return; }
+	kputs("CRASH: restart in "); kputdec((u64)ARM64_CRASH_RESTART); kputs(" s\n");
+	u64 frq, now, end;
+	__asm__ __volatile__("mrs %0, cntfrq_el0; isb; mrs %1, cntpct_el0" : "=&r"(frq), "=r"(now));
+	end = now + frq * ARM64_CRASH_RESTART;
+	while (now < end)
+		__asm__ __volatile__("yield; isb; mrs %0, cntpct_el0" : "=r"(now));
+	kputs("CRASH: restart\n");
+	PsciCall(KPsciSystemReset);
+	kputs("CRASH: the firmware does not restart (PSCI)\n");
+	}
+#else
+static inline void CrashRestart() {}
+#endif
+
 // A system fault's last words (xa_kernel.cpp: A::StartCrashDebugger and Kern::Restart call this): the category and
 // number, the call chain (kernel-text words on the stack, as exc_fatal), then the SD log is flushed -- Kern::Fault's
 // own line goes through Kern::Printf, and the restart stops the tick that would have flushed it.
@@ -494,6 +518,7 @@ void Arm64CrashFlush()
 	{
 	gPrintLock = 0;
 	Flush();
+	CrashRestart();
 	BoardSafeReset();
 	}
 
@@ -515,6 +540,7 @@ extern "C" void Arm64BoardFatal(const char* aCat, TInt aCatLen, TInt aFault)
 		if (s[i] >= (u64)_start && s[i] < (u64)(_etext ? _etext : _end)) { kputs("  stack "); kputhex(s[i]); kputs("\n"); ++n; }
 	}
 	Flush();
+	CrashRestart();
 	BoardSafeReset();
 	for (;;) __asm__ __volatile__("msr daifset, #2; wfe");
 	}
@@ -575,6 +601,7 @@ extern "C" void exc_fatal(u64 kind, u64 esr, u64 elr, u64 far, u64 lr)
 			kputs("  pti "); kputdec(i); for (TInt j = 0; j < 4; ++j) { kputs(" "); kputhex(p[j]); } kputs("\n");
 			}
 	Flush();
+	CrashRestart();
 	BoardSafeReset();
 	for (;;) __asm__ __volatile__("wfe");
 	}

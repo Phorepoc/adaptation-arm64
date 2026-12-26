@@ -1197,7 +1197,9 @@ extern "C" void el0_sync32(SA64UserFrame* aF)
 extern "C" void Arm64_InstallDeathLog();	// xa_variant.cpp: the [death] serial log (a DKernelEventHandler)
 void Arm64_EnterUser(DThread* aT, SThreadCreateInfo& aInfo)
 	{
+#ifndef ARM64_HEADLESS		// (the serial line is the monitor's; an abnormal end is reported by DThread::Exit)
 	Arm64_InstallDeathLog();
+#endif
 	aT->iUserThreadState = DThread::EUserThreadRunning;
 	// fill the user stack with 0x29 (stack-usage measurement), then copy the creation info to its top
 	TUint8* top = (TUint8*)(aT->iUserStackRunAddress + aT->iUserStackSize);
@@ -1218,7 +1220,9 @@ void Arm64_EnterUser(DThread* aT, SThreadCreateInfo& aInfo)
 	DProcess* p = aT->iOwningProcess;
 	const TBool first = !!(aT->iFlags & KThreadFlagOriginal);
 	TLinAddr pc = first ? p->iCodeSeg->iEntryPtVeneer : p->iReentryPoint;
+#ifndef ARM64_HEADLESS		// (the serial line is the monitor's; an abnormal end is reported by DThread::Exit)
 	Kern::Printf("[el0] enter %s pc %lx usp %lx", first ? "first" : "other", (unsigned long)pc, (unsigned long)usp);
+#endif
 	TLinAddr ksp = ((TLinAddr)aT->iSupervisorStack + aT->iSupervisorStackSize) & ~(TLinAddr)0xF;
 	// x0 = entry reason (0 = first thread, 1 = another), x1 -> the creation info; the rest zero (no kernel values
 	// leak to EL0); SPSR = EL0t with interrupts enabled

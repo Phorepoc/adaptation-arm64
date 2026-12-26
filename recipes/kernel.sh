@@ -38,6 +38,8 @@
 # kernel = without the local media stack. The board's board.env sees TIER and leaves its display, input and sound out.
 # KHEAP_MIN / KHEAP_MAX (bytes) = the kernel heap at boot and its reserved size; BOOT_RESERVE (bytes) = RAM the bootstrap
 # insists on beyond the ROM (default 128 MB); ROM_SLACK (bytes) = the ROM bank beyond 1.25 times its files (default 32 MB);
+# CRASH_RESTART=N (with TIER): N seconds after the report of a kernel crash the board restarts; 0 or unset = it stops there.
+# TICKLESS=0 (with TIER): no idle tick suppression (board/am_idle.cpp), CPU 0 wakes every millisecond.
 # BUILD_ID = the text the monitor's "ver" shows. Unset = the full kernel.
 set -eu
 PDK="${PHOREPOC_PDK:?run it with phe image recipe kernel -b <board>}"
@@ -93,6 +95,7 @@ DEFS="-D__CPU_ARM64 -D__GCC32__ -D__EPOC32__ -D__SYMBIAN32__ -D__KERNEL_MODE__ -
 [ -z "$BOARD_HEADER" ] || DEFS="$DEFS -DPHE_ABOOT_BOARD=$(basename "$BOARD_HEADER") -I$(dirname "$BOARD_HEADER") $BOARD_DEFS"
 case "${BOOTCFG_OFF:-0}" in 0|0x0) ;; *) DEFS="$DEFS -DPHE_BOOTCFG_OFF=$BOOTCFG_OFF" ;; esac	# the board code reads the word at __bootcfg
 [ -z "$TIER" ] || DEFS="$DEFS -DARM64_HEADLESS=$TL -I$PHOREPOC_CORE/os/src/phemon"
+[ -z "${CRASH_RESTART:-}" ] || DEFS="$DEFS -DARM64_CRASH_RESTART=$CRASH_RESTART"
 [ -z "${KHEAP_MIN:-}" ] || DEFS="$DEFS -DARM64_KHEAP_MIN=$KHEAP_MIN"
 [ -z "${KHEAP_MAX:-}" ] || DEFS="$DEFS -DARM64_KHEAP_MAX=$KHEAP_MAX"
 [ -z "${BOOT_RESERVE:-}" ] || DEFS="$DEFS -DARM64_BOOT_RESERVE=$BOOT_RESERVE"
@@ -154,6 +157,7 @@ fi
 if [ "$TL" -gt 0 ]; then
   cc "$OBJ/k" "-fno-access-control -DPHMON_BUILD=\"${BUILD_ID:-unnamed}\"" "$PHOREPOC_CORE/os/src/phemon/kernel/phmon_kernel.cpp"
   cc "$OBJ/k" "" "$A/board/am_headless.cpp"
+  [ "${TICKLESS:-1}" = 0 ] || cc "$OBJ/k" "" "$A/board/am_idle.cpp"
 fi
 cc "$OBJ/k" "" "$A/board/am_power.cpp"
 [ "$fails" = 0 ] || { echo "kernel.sh: $fails kernel files failed (logs in $OBJ/k)"; exit 1; }

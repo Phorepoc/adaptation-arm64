@@ -11,8 +11,12 @@ DLogicalDevice* CreateLogicalDevice_ecomm() __attribute__((weak));
 DPhysicalDevice* CreatePhysicalDevice_uart() __attribute__((weak));
 TInt PhMonStart();								// core os/src/phemon/kernel
 
+void Arm64StartTickless() __attribute__((weak));	// am_idle.cpp (recipes/kernel.sh TICKLESS)
+
 void Arm64StartHeadless()
 	{
+	if (&Arm64StartTickless)
+		Arm64StartTickless();
 #if ARM64_HEADLESS == 1
 	if (&CreateLogicalDevice_ecomm && &CreatePhysicalDevice_uart)
 		{
