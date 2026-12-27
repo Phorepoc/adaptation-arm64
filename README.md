@@ -34,6 +34,7 @@ range, devices) in the board repositories.
 - `os/kernel/arm64/efi/` -- a UEFI loader (`loader.c`) and the ELF-to-PE step for it (`elf2pe.py`).
 - `os/kernel/arm64/ekern_additions.txt` -- what the kernel exports after the ordinals of the 2010 kernel, append-only.
 - `recipes/kernel.sh` -- the build. It also writes the kernel's export list and compiler flags for
+- `recipes/hv.sh` -- the drivers and the monitor program of virtual machines for a board's image: a list of files for its ROM.
 - `recipes/driver.sh` -- the build of a kernel driver as a file (`.ldd`, `.pdd`): a 64-bit image that imports `ekern.exe` by ordinal, which
   `User::LoadLogicalDevice` and `User::LoadPhysicalDevice` load from the ROM file system or a drive. Such a driver needs no place in the
   kernel image and no hook in the board core.

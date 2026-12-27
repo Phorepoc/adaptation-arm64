@@ -153,6 +153,7 @@ python3 "$PDK/tools/emitter/lp64_def.py" "$EKA/eabi/ekernsmp.def" "$EXPDEFINED" 
   printf 'EkernExportDirCount:\n\t.quad (. - EkernExportDir) / 8\n'; } > "$KOUT/ekern_exports.S"
 ${TC}gcc -c "$KOUT/ekern_exports.S" -o "$OBJ/k/ekern_exports.o"
 { declare -p CXX DEFS INCS PRE MED; echo "MCPU=${MCPU:-cortex-a53}"; } > "$KOUT/driver.env"
+[ "${EXPORTS_ONLY:-0}" = 0 ] || { echo "the kernel's export list ok: $(wc -l < "$KOUT/ekern.lp64.def") ordinals ($(( $(date +%s) - t0 )) s)"; exit 0; }	# recipes/hv.sh
 ${TC}ld -r -o "$KOUT/arm64-kernel.o" "$OBJ"/k/*.o
 ${TC}nm -u "$KOUT/arm64-kernel.o" | awk '{print $2}' | ${TC}c++filt | sort -u > "$KOUT/arm64-kernel.undefined"
 echo "arch kernel object ok: $(stat -c %s "$KOUT/arm64-kernel.o") bytes, $(wc -l < "$KOUT/arm64-kernel.undefined") symbols for the board ($(( $(date +%s) - t0 )) s)"
