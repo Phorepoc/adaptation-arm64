@@ -1,0 +1,38 @@
+diff --git a/OvmfPkg/Library/PlatformBootManagerLibLight/PlatformBm.c b/OvmfPkg/Library/PlatformBootManagerLibLight/PlatformBm.c
+index 7c5fe74..b82712c 100644
+--- a/OvmfPkg/Library/PlatformBootManagerLibLight/PlatformBm.c
++++ b/OvmfPkg/Library/PlatformBootManagerLibLight/PlatformBm.c
+@@ -328,6 +328,21 @@ IsVirtioSerial (
+   return IsVirtio (Handle, ReportText, VIRTIO_SUBSYSTEM_CONSOLE);
+ }
+ 
++/**
++  This FILTER_FUNCTION checks if a handle corresponds to a Virtio GPU device at
++  the VIRTIO_DEVICE_PROTOCOL level.
++**/
++STATIC
++BOOLEAN
++EFIAPI
++IsVirtioGpu (
++  IN EFI_HANDLE    Handle,
++  IN CONST CHAR16  *ReportText
++  )
++{
++  return IsVirtio (Handle, ReportText, VIRTIO_SUBSYSTEM_GPU_DEVICE);
++}
++
+ /**
+   This FILTER_FUNCTION checks if a handle corresponds to a Virtio input device at
+   the VIRTIO_DEVICE_PROTOCOL level.
+@@ -890,6 +905,11 @@ PlatformBootManagerBeforeConsole (
+   //
+   FilterAndProcess (&gEfiPciIoProtocolGuid, IsPciDisplay, Connect);
+ 
++  //
++  // The same for virtio graphics devices on the MMIO transport.
++  //
++  FilterAndProcess (&gVirtioDeviceProtocolGuid, IsVirtioGpu, Connect);
++
+   //
+   // Now add the device path of all handles with GOP on them to ConOut and
+   // ErrOut.

@@ -1,3 +1,5 @@
 * text=auto eol=lf
 *.bin binary
 *.png binary
+# made against sources with CRLF line ends: byte for byte
+recipes/uefi/*.patch -text
