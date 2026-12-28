@@ -1,7 +1,7 @@
 // Copyright The Phorepoc Authors
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-or-later
 
-// xa_sop64.cpp -- SoP64 rung S2 (docs/phorepoc/sop64.md "Decision and plan"): the AArch32 EL0 entry and exit, tested
+// xa_sop64.cpp -- SoP64 rung S2: the AArch32 EL0 entry and exit, tested
 // before any 32-bit process exists. A32 code in one page at 0x8000 (a stack page at 0x9000), mapped by a private
 // translation table in the low 4 GB (the window the LP64 layout keeps free for SoP64), runs at EL0 in AArch32 state:
 // 1000 fast execs (svc #0x80000a = EFastExecDebugMask, the 32-bit EKA2 encoding), then svc #0xff0000 ends the test.
