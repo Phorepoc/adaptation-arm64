@@ -742,8 +742,8 @@ const u64 KBankCap				= 0x80000000UL;
 #ifndef ARM64_BOOT_RESERVE		// recipes/kernel.sh BOOT_RESERVE: a small image on a board with little RAM needs less
 #define ARM64_BOOT_RESERVE (64 * KChunkSize)
 #endif
-#ifndef ARM64_ROM_SLACK			// recipes/kernel.sh ROM_SLACK: the ROM bank beyond 1.25 times its files
-#define ARM64_ROM_SLACK (16 * KChunkSize)
+#ifndef ARM64_ROM_SLACK			// recipes/kernel.sh ROM_SLACK: the ROM bank beyond its files and a sixteenth
+#define ARM64_ROM_SLACK (8 * KChunkSize)
 #endif
 const u64 KBootReserveBytes		= ARM64_BOOT_RESERVE;	// 128 MB of PA below 2 GB for the bootstrap's allocations
 const u64 KBootReservePtSlots	= 192;				// PT0 slots for the non-ROM page tables: PD 3 + PT window 56 + PT info 2 + page array 8 + ~10 + 64 spares (64 overflowed once the ROM bank took its whole bound)
@@ -824,8 +824,8 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 	{
 	const u64 files = _binary_romfiles_bin_start ? (u64)(_binary_romfiles_bin_end - _binary_romfiles_bin_start) : 0;
 	// 2026-12-10: the phone ROM used 1.02x its packed files (198 MB for 194 MB); 2x held back 224 MB of RAM from
-	// the kernel. 1.25x + 32 MB keeps a margin (an image that outgrows it stops with "ROM full", loudly).
-	const u64 need = (files + files / 4 + ARM64_ROM_SLACK + KChunkMask) & ~(u64)KChunkMask;
+	// the kernel. A sixteenth + 16 MB keeps a margin (an image that outgrows it stops with "ROM full" at its first start).
+	const u64 need = (files + files / 16 + ARM64_ROM_SLACK + KChunkMask) & ~(u64)KChunkMask;
 	if (need < KUserRomSize) KUserRomSize = need;
 	}
 	if (ramTop < urPhys + KUserRomSize + KBootReserveBytes) Die("RAM too small for the ROM bank");
