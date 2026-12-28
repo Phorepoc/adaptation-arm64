@@ -36,8 +36,7 @@ export EDK_TOOLS_PATH="$PWD/BaseTools" CONF_PATH="$PWD/Conf" PATH="$PWD/BaseTool
 mkdir -p Conf
 for f in build_rule tools_def target; do [ -s "Conf/$f.txt" ] || cp "BaseTools/Conf/$f.template" "Conf/$f.txt"; done
 build -q -n "${JOBS:-4}" -a AARCH64 -t GCC -b RELEASE -p ArmVirtPkg/ArmVirtQemuKernel.dsc > "$OUT/build.log" 2>&1 || { tail -5 "$OUT/build.log" >&2; exit 1; }
-F="$(find Build/ArmVirtQemuKernel-*/RELEASE_* -name '*.fd' | head -n 1)"
-[ -n "$F" ] || { echo "uefi.sh: no firmware file" >&2; exit 1; }
+F="$(ls Build/ArmVirtQemuKernel-*/RELEASE_*/FV/QEMU_EFI.fd)"	# (QEMU_VARS.fd beside it is only an empty store of settings)
 cp "$F" "$OUT/uefi.fd"
 cp License.txt "$OUT/licences/edk2.txt"
 cp CryptoPkg/Library/OpensslLib/openssl/LICENSE.txt "$OUT/licences/openssl.txt"
