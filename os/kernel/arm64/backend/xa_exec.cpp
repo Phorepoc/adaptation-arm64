@@ -1214,8 +1214,13 @@ void Arm64_EnterUser(DThread* aT, SThreadCreateInfo& aInfo)
 	((TLocalThreadData*)top)->iThreadId = aT->iId;
 	aT->iFlags |= KThreadFlagLocalThreadDataValid;
 	tls = (TUint64)top;
+	// 16 zero bytes below it: euser keeps the head of the thread's chain of trap frames there
+	const TInt KTrapFrames = 16;
+	memset(top - KTrapFrames, 0, KTrapFrames);
+#else
+	const TInt KTrapFrames = 0;
 #endif
-	TUint8* usp = (TUint8*)((TLinAddr)(top - aInfo.iTotalSize) & ~(TLinAddr)0xF);
+	TUint8* usp = (TUint8*)((TLinAddr)(top - KTrapFrames - aInfo.iTotalSize) & ~(TLinAddr)0xF);
 	memcpy(usp, &aInfo, aInfo.iTotalSize);
 	DProcess* p = aT->iOwningProcess;
 	const TBool first = !!(aT->iFlags & KThreadFlagOriginal);
