@@ -1,0 +1,17 @@
+// Copyright The Phorepoc Authors
+// SPDX-License-Identifier: EPL-2.0
+TARGET			threadlimit.exe
+TARGETTYPE		exe
+UID				0x1000007a 0xE701720C
+CAPABILITY		None
+VENDORID		0
+EPOCHEAPSIZE	0x1000 0x100000
+
+OS_LAYER_SYSTEMINCLUDE_SYMBIAN
+
+SOURCEPATH		.
+SOURCE			threadlimit.cpp
+
+LIBRARY			euser.lib
+
+SMPSAFE

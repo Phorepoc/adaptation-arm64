@@ -31,6 +31,7 @@ range, devices) in the board repositories.
   `phehvtest.ldd` (`selftest.cpp`, `selftest_guest.S`), its test, not for normal images. `tests/hyp/run.sh` tests the pure logic on the
   host. A board whose GICv2 has the virtualization extensions defines `BOARD_GICH_PA` and `BOARD_GICV_PA` in its header and maps GICH
   in `KBoardMaps`; without them, or entered at EL1, the driver refuses the machine.
+  The design: `docs/virtual-machines.md`; images and guests in QEMU: `tests/bench`.
 - `os/kernel/arm64/efi/` -- a UEFI loader (`loader.c`) and the ELF-to-PE step for it (`elf2pe.py`).
 - `os/kernel/arm64/ekern_additions.txt` -- what the kernel exports after the ordinals of the 2010 kernel, append-only.
 - `recipes/kernel.sh` -- the build. It also writes the kernel's export list and compiler flags for
