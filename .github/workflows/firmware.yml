@@ -1,0 +1,61 @@
+# Copyright The Phorepoc Authors
+# SPDX-License-Identifier: EPL-2.0
+
+# firmware.yml -- builds the firmware that virtual machines start with (recipes/uefi.sh: EDK2 at a fixed commit with the patches in
+# recipes/uefi) and publishes it once per state of that recipe, with its licence texts: the release firmware-<EDK2 commit>-<hash of the
+# recipe>. Image builds do not build it again, they fetch it by the checksum in recipes/uefi.lock, which is changed by hand after a run.
+name: firmware
+
+on:
+  push:
+    branches: [main]
+    paths: ["recipes/uefi.sh", "recipes/uefi/**", ".github/workflows/firmware.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: firmware
+  cancel-in-progress: false
+
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: The state of the recipe
+        id: s
+        run: |
+          c=$(sed -n 's/^COMMIT=//p' recipes/uefi.sh)
+          h=$(cat recipes/uefi.sh recipes/uefi/*.patch | sha256sum | cut -c1-8)
+          echo "tag=firmware-$(echo "$c" | cut -c1-12)-$h" >> "$GITHUB_OUTPUT"
+          echo "edk2=$c" >> "$GITHUB_OUTPUT"
+      - name: Is it published
+        id: have
+        run: |
+          if gh release view "${{ steps.s.outputs.tag }}" -R "${{ github.repository }}" >/dev/null 2>&1; then echo "yes=1" >> "$GITHUB_OUTPUT"; fi
+      - name: Build
+        if: steps.have.outputs.yes != '1'
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD:/src" -e WORK=/work -e JOBS=4 ghcr.io/phorepoc/arm:latest bash -c '
+            set -eu
+            apt-get update -qq; apt-get install -y -qq acpica-tools uuid-dev > /dev/null
+            git config --global --add safe.directory "*"
+            bash /src/recipes/uefi.sh /src/out'
+      - name: Publish
+        if: steps.have.outputs.yes != '1'
+        env:
+          TAG: ${{ steps.s.outputs.tag }}
+        run: |
+          mkdir -p rel
+          sudo chown -R "$(id -u)" out
+          cp out/uefi.fd rel/; cp out/licences/edk2.txt rel/edk2-licence.txt; cp out/licences/openssl.txt rel/openssl-licence.txt
+          (cd rel && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+          printf '%s\n' "The UEFI firmware for virtual machines on 64-bit ARM devices with Phorepoc." "" \
+            "Built from [EDK2](https://github.com/tianocore/edk2) at commit ${{ steps.s.outputs.edk2 }}, platform ArmVirtQemuKernel, with the patches in recipes/uefi of this repository (${{ github.sha }}). EDK2 is under BSD-2-Clause-Patent and holds a part of OpenSSL under Apache-2.0; both texts are attached." > notes.md
+          gh release create "$TAG" -R "${{ github.repository }}" --target "${{ github.sha }}" --title "Firmware for virtual machines, ${TAG#firmware-}" --notes-file notes.md --latest=false rel/*
