@@ -174,8 +174,11 @@ static TInt Arm64InitialTime()
 	return Arm64BoardRtcRead(s) == KErrNone ? s : KErrCorrupt;
 	}
 
+void PheKLogHook() __attribute__((weak));	// core os/src/pheklog: the kernel's messages, kept for dmesg
 void A::Init1()
 	{
+	if (&PheKLogHook)
+		PheKLogHook();
 	TheSuperPage().iStartupReason = EStartupColdReset;	// TODO: warm-reset detection (superpage signature)
 	K::ColdStart = ETrue;
 	if (&Arm64BoardRtcRead)

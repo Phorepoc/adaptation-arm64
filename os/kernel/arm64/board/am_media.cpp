@@ -40,8 +40,11 @@ extern "C" TLinAddr Lp64BuiltinDevice(TUint32 aId)
 	return 0;
 	}
 
+TInt PheKLogInstall() __attribute__((weak));	// core os/src/pheklog: the device dmesg reads
 void Arm64StartMediaExtensions()
 	{
+	if (&PheKLogInstall)
+		PheKLogInstall();
 	if (!&InitExtension_locmedia || !&InitExtension_medint)
 		return;
 	TInt r = InitExtension_locmedia();

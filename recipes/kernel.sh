@@ -154,6 +154,8 @@ cc "$OBJ/k" "$MED" "$EKA/drivers/locmedia/dmasupport.cpp"
 cc "$OBJ/k" "$MED -DInitExtension=InitExtension_medint -DKernelModuleEntry=KernelModuleEntry_medint -DCreatePhysicalDevice=CreatePhysicalDevice_medint" "$EKA/drivers/medint/iram.cpp"
 cc "$OBJ/k" "$MED" "$A/board/am_media.cpp"
 fi
+# the kernel's messages for dmesg
+[ "$TL" -gt 0 ] || cc "$OBJ/k" "" "$PHOREPOC_CORE/os/src/pheklog/pheklog.cpp"
 if [ "$TL" -gt 0 ]; then
   cc "$OBJ/k" "-fno-access-control -DPHMON_BUILD=\"${BUILD_ID:-unnamed}\"" "$PHOREPOC_CORE/os/src/phemon/kernel/phmon_kernel.cpp"
   cc "$OBJ/k" "" "$A/board/am_headless.cpp"
