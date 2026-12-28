@@ -1,0 +1,5 @@
+# the firmware for virtual machines that recipes/hv.sh fetches: the release of the firmware workflow, and the sums of its files
+release firmware-09876a7a3644-a7c9245f
+50ce20c9cfdb0e19ee34fe0a51fc0afe961f743697b068359ab2f862b494df80  edk2-licence.txt
+7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a  openssl-licence.txt
+a4a0b65dcdf09135333ec3dfa1db912109d1eda791377bbd6a5dfdcc6d477e13  uefi.fd
