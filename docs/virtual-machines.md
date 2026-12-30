@@ -46,7 +46,7 @@ Run returns for a device access (address, size, data; the answer to a read goes 
 
 ## Memory
 
-A guest's memory is a shared chunk, committed when the machine is made, mapped to the monitor and through stage 2 to the guest, in 2 MB blocks where the physical pages allow them. All guests together may use half of the RAM. Before the first run the kernel cleans the chunk from the caches, because a guest starts with its caches off.
+A guest's memory is a chunk of the monitor program. The driver pins it when the machine is made, so it is never paged or moved and stays with the machine until the last handle closes, and maps it through stage 2 to the guest, in 2 MB blocks where the physical pages allow them. The kernel does not map it: a guest costs RAM, not kernel addresses. A quarter of the RAM, 768 MB at most, stays free for the system; a machine that does not fit is refused, with the size that would fit. One guest can have 2047 MB at most. Before the first run the kernel cleans the chunk from the caches, because a guest starts with its caches off.
 
 ## What a guest finds
 
