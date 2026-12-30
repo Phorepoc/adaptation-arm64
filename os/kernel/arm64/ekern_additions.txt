@@ -19,3 +19,7 @@ Arm64PpiEnable
 Arm64GicVirt
 HypPresent
 HypCall
+# 3. Physical pinning, under its LP64 name (as 1): a driver works on memory of a program without a mapping of it in the kernel
+_ZN4Kern17PinPhysicalMemoryEP18TPhysicalPinObjectmjiRyPyRjS4_P7DThread
+# The free RAM, also above 2 GB (Kern::FreeRamInBytes is a TInt)
+Lp64FreeRamInBytes
