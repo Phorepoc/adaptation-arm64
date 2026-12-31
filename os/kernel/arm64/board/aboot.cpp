@@ -786,6 +786,7 @@ extern "C" const char __romfiles_end[];		// link.ld: the end of the PORF list, a
 extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 	{
 	extern void (*__init_array_start[])(void), (*__init_array_end[])(void);
+	u64 t0; __asm__ __volatile__("isb; mrs %0, cntpct_el0" : "=r"(t0));
 	BoardEarlyInit();
 	__asm__ __volatile__("msr vbar_el1, %0; isb" : : "r"(vectors_el1));
 	kputs("\n[aboot] Phorepoc AArch64 LP64 ekern bootstrap (EL"); kputdec(entry_el); kputs(") -- flexible memory model, VMSAv8-64\n");
@@ -1174,6 +1175,10 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 	__asm__ __volatile__("msr tpidr_el1, %0" : : "r"(&ss));
 	(void)InitStackGuard;
 
+	{
+	u64 t, f; __asm__ __volatile__("isb; mrs %0, cntpct_el0; mrs %1, cntfrq_el0" : "=r"(t), "=r"(f));
+	kputs("[aboot] the bootstrap took "); kputdec(f ? (t - t0) * 1000 / f : 0); kputs(" ms\n");
+	}
 	kputs("[aboot] -> KernelMain() on the initial thread stack\n");
 	BoardEnterKernel();
 	__asm__ __volatile__("mov sp, %0; mov x29, xzr; bl KernelMain" : : "r"(initSp) : "memory");
