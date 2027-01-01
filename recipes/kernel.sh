@@ -39,6 +39,7 @@
 # KHEAP_MIN / KHEAP_MAX (bytes) = the kernel heap at boot and its reserved size; BOOT_RESERVE (bytes) = RAM the bootstrap
 # insists on beyond the ROM (default 128 MB); ROM_SLACK (bytes) = the ROM bank beyond 1.25 times its files (default 32 MB);
 # CRASH_RESTART=N (with TIER): N seconds after the report of a kernel crash the board restarts; 0 or unset = it stops there.
+# RAM_HOLE=1 (a test): 2 MB in the middle of the RAM are left out, so the kernel has two banks and moves pages between them.
 # TICKLESS=0 (with TIER): no idle tick suppression (board/am_idle.cpp), CPU 0 wakes every millisecond.
 # BUILD_ID = the text the monitor's "ver" shows. Unset = the full kernel.
 set -eu
@@ -98,6 +99,7 @@ case "${BOOTCFG_OFF:-0}" in 0|0x0) ;; *) DEFS="$DEFS -DPHE_BOOTCFG_OFF=$BOOTCFG_
 [ -z "${CRASH_RESTART:-}" ] || DEFS="$DEFS -DARM64_CRASH_RESTART=$CRASH_RESTART"
 [ -z "${KHEAP_MIN:-}" ] || DEFS="$DEFS -DARM64_KHEAP_MIN=$KHEAP_MIN"
 [ -z "${KHEAP_MAX:-}" ] || DEFS="$DEFS -DARM64_KHEAP_MAX=$KHEAP_MAX"
+[ -z "${RAM_HOLE:-}" ] || DEFS="$DEFS -DARM64_RAM_HOLE"
 [ -z "${BOOT_RESERVE:-}" ] || DEFS="$DEFS -DARM64_BOOT_RESERVE=$BOOT_RESERVE"
 [ -z "${ROM_SLACK:-}" ] || DEFS="$DEFS -DARM64_ROM_SLACK=$ROM_SLACK"
 MM="-I $A/mm -I $EKA/include/memmodel/epoc/flexible -I $EKA/memmodel/epoc/flexible -I $EKA/memmodel/epoc/flexible/mmu \

@@ -912,6 +912,14 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 	TInt nb = 0;	// ascending (DRamAllocator: the first bank is the lowest address, the last the highest)
 	if (PorfEnd > PorfBase)
 		{ ram[nb].iBase = PorfBase; ram[nb].iSize = PorfEnd - PorfBase; ++nb; }
+#ifdef ARM64_RAM_HOLE
+	// a test: 2 MB in the middle are left out, so there are two banks, and the kernel moves pages from one to the other for its page tables
+	{
+	const u64 size = 0x200000, hole = (BankBase + ((BankEnd - BankBase) >> 1)) & ~(u64)(size - 1);
+	ram[nb].iBase = BankBase; ram[nb].iSize = hole - BankBase; ++nb;
+	ram[nb].iBase = hole + size; ram[nb].iSize = BankEnd - hole - size; ++nb;
+	}
+#else
 	ram[nb].iBase = BankBase; ram[nb].iSize = BankEnd - BankBase; ++nb;	// then the further banks; {0,0} ends the list
 	for (TInt b = 0; b < ExtraBanks; ++b)
 		{ ram[nb].iBase = ExtraBase[b]; ram[nb].iSize = ExtraEnd[b] - ExtraBase[b]; ++nb; }
