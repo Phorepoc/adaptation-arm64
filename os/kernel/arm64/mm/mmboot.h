@@ -54,6 +54,19 @@ const TLinAddr KRomLinearBase			=__U(0x80000000u);
 /** Everything below here has user access permissions, everything above is supervisor only. */
 const TLinAddr KUserMemoryLimit			=__U(0x100000000ul);	// the end of the user window (8 GB)
 
+/** Each program's own large region, for what does not fit below KGlobalMemoryBase (level-1 entries 8 to 511): local data like
+    KUserLocalDataBase..KUserLocalDataEnd. Its page directories are made on demand (mpdalloc.cpp). */
+const TLinAddr KUserLargeBase			=0x200000000ul;
+const TLinAddr KUserLargeEnd			=0x8000000000ul;
+
+/** True for an address in the large region of a program: user memory, and its own like KUserLocalDataBase..KUserLocalDataEnd. */
+inline TBool IsLargeAddress(TLinAddr aAddr)
+	{ return aAddr-KUserLargeBase < KUserLargeEnd-KUserLargeBase; }
+
+/** True if all of aAddr..aEnd (the first address after it) can be user memory. */
+inline TBool IsUserRange(TLinAddr aAddr, TLinAddr aEnd)
+	{ return aEnd>=aAddr && ((aAddr>=KUserWindowBase && aEnd<=KUserMemoryLimit) || (aAddr>=KUserLargeBase && aEnd<=KUserLargeEnd)); }
+
 // Kernel (TTBR1) linear addresses: offsets into the kernel-object window
 const TLinAddr KPrimaryIOBase			=__K(0x00000000u);	// a generic arm64 board devices (PA < 1 GB), mapped 1:1 into the window
 const TLinAddr KPrimaryIOEnd			=__K(0x40000000u);
@@ -71,7 +84,7 @@ const TLinAddr KTempAddrEnd				=__K(0xF0100000u);
 const TLinAddr KPageTableInfoBase		=__K(0xF0C00000u);
 const TLinAddr KPageTableInfoEnd		=__K(0xF1000000u);
 const TLinAddr KPageArraySegmentBase	=__K(0xF1000000u);
-const TLinAddr KPageArraySegmentEnd		=__K(0xF2000000u);
+const TLinAddr KPageArraySegmentEnd		=__K(0xF4000000u);	// (a segment books 64 KB in 136 bytes: room for 22 GB)
 const TLinAddr KPageInfoLinearBase		=__K(0xE0000000u);	// 256 MB = SPageInfos for 16 GB of RAM (64 B per 4 KB page); mapped only for present RAM
 const TLinAddr KPageInfoLinearEnd		=__K(0xF0000000u);
 

@@ -330,7 +330,7 @@ TInt DMemModelThread::Alias(TLinAddr aAddr, DMemModelProcess* aProcess, TInt aSi
 		}
 	else
 		osAsid = aProcess->OsAsid();
-	if ((aAddr >= KUserMemoryLimit || aAddr < KUserWindowBase) && osAsid != (TInt)KKernelOsAsid)
+	if (!IsUserRange(aAddr, aAddr) && osAsid != (TInt)KKernelOsAsid)
 		{
 		NKern::ThreadEnterCS();
 		MmuLock::Unlock();
@@ -339,7 +339,7 @@ TInt DMemModelThread::Alias(TLinAddr aAddr, DMemModelProcess* aProcess, TInt aSi
 		NKern::ThreadLeaveCS();
 		return KErrBadDescriptor;			// supervisor memory, or below the the LP64 layout user window
 		}
-	if (aAddr >= KGlobalMemoryBase)
+	if (aAddr >= KGlobalMemoryBase && !IsLargeAddress(aAddr))
 		{
 		// the global half (the ROM, global chunks): mapped the same in every address space, no alias needed
 		if (!iAliasLinAddr)

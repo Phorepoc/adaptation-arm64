@@ -23,7 +23,7 @@ static inline void UserCheck(const TAny* aAddr, TInt aLength)
 	TLinAddr s = (TLinAddr)aAddr, e = s + (TUint)aLength;
 	if (aLength == 0)
 		return;		// nothing is touched (CloseCreatedHeap copies 0 handles from a NULL list)
-	if (aLength<0 || e<s || s<KUserWindowBase || e>KUserMemoryLimit)	// the LP64 layout: the low 4 GB is never user memory
+	if (aLength<0 || !IsUserRange(s, e))	// the LP64 layout: the low 4 GB is never user memory
 		{
 		// as a fault inside the copy would end on real hardware (Exc::Dispatch): the thread is panicked
 		// KERN-EXEC 3; with a fast mutex held (EF_C execs) there is no clean way out yet: TODO the TExcTrap path
@@ -62,7 +62,7 @@ void uumemcpy32(TAny* aD, const TAny* aS, TInt aLen) { uumemcpy(aD, aS, aLen); }
 static inline TBool UserRangeBad(const TAny* aAddr, TInt aSize)
 	{
 	TLinAddr s = (TLinAddr)aAddr, e = s + (TUint)aSize;
-	return (aSize<0 || e<s || s<KUserWindowBase || e>KUserMemoryLimit);
+	return (aSize<0 || !IsUserRange(s, e));
 	}
 // vectors.S: NULL = copied, else the address that could not be accessed
 extern "C" TAny* a64_safe_copy(TAny* aDest, const TAny* aSrc, TUint64 aSize);

@@ -181,7 +181,7 @@ static void DumpExcInfo(const TArm64ExcInfo& aX)
 	__asm__ __volatile__("at s1e0w, %1; isb; mrs %0, par_el1" : "=r"(par) : "r"(aX.iFar));
 	TUint64 ttbr0; __asm__ __volatile__("mrs %0, ttbr0_el1" : "=r"(ttbr0));
 	Kern::Printf("  AT S1E0W(FAR) PAR %lx TTBR0 %lx", par, ttbr0);
-	if (aX.iFar >= KUserWindowBase && aX.iFar < KUserMemoryLimit)
+	if (IsUserRange(aX.iFar, aX.iFar + 1))
 		{
 		const TInt asid = ((DMemModelProcess*)TheCurrentThread->iOwningProcess)->OsAsid();
 		const TPde pde = *Mmu::PageDirectoryEntry(asid, aX.iFar);
@@ -397,7 +397,7 @@ extern "C" TInt el1_abort(SA64UserFrame* aF)
 			|| NKern::HeldFastMutex())
 		return 0;
 	DThread* t = TheCurrentThread;
-	const TBool user = x.iFar >= KUserWindowBase && x.iFar < KUserMemoryLimit;
+	const TBool user = IsUserRange(x.iFar, x.iFar + 1);
 	if (!t->iExcTrap && (t->iThreadType != EThreadUser || !user || t->iNThread.iCsCount || t->iExitType != EExitPending))
 		return 0;
 	aF->iSpEl0 = 0;		// the live SP_EL0 may be another thread's by now
@@ -1371,6 +1371,17 @@ void Arm64_EnterUser(DThread* aT, SThreadCreateInfo& aInfo)
 static __attribute__((aligned(4096))) TUint64 AsidL1[KNumOsAsids][512];
 const TInt KSop64ProcessAttr = DProcess::ESop64;	// a 32-bit (SoP64) process (kern_priv.h, set by DMemModelProcess::DoCreate)
 const TUint64 KImageVaOffset = 0xFFFFFF8000000000ul;	// the kernel image runs at K + PA (bootstrap linear map)
+
+// The large region of a program (KUserLargeBase, mmboot.h) is entries 8 to 511 of the same table. They belong to the ASID, not to the switch.
+TInt BoardNewLargeRoot(TInt)
+	{ return KErrNone; }
+void BoardDeleteLargeRoot(TInt)
+	{}
+void BoardSetLargeDirectory(TInt aOsAsid, TUint aIndex, TPhysAddr aPd)
+	{
+	AsidL1[aOsAsid][(KUserLargeBase >> 30) + aIndex] = aPd ? (TUint64)aPd | 0x3 : 0;
+	__asm__ __volatile__("dsb ishst; isb" ::: "memory");
+	}
 
 extern "C" void Arm64_AliasRestore(DMemModelThread* aT);	// xa_mmu.cpp
 extern "C" void board_switch_as(NThreadBase* aNext)

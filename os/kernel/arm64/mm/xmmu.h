@@ -64,6 +64,8 @@ FORCE_INLINE TPde* Mmu::PageDirectoryEntry(TInt aOsAsid, TLinAddr aAddress)
 	{
 	if (aAddress >= (TLinAddr)KLp64KernelVaBase)
 		return PageDirectory(KNumOsAsids) + ((aAddress-(TLinAddr)KLp64KernelVaBase)>>KChunkShift);
+	if (aAddress-KUserLargeBase < KUserLargeEnd-KUserLargeBase)
+		return LargePageDirectoryEntry(aOsAsid,aAddress);
 	return PageDirectory(aOsAsid) + ((aAddress-KUserWindowBase)>>KChunkShift);	// the LP64 layout: the user window starts at 4 GB
 	}
 
