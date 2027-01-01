@@ -917,14 +917,15 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 		{ ram[nb].iBase = ExtraBase[b]; ram[nb].iSize = ExtraEnd[b] - ExtraBase[b]; ++nb; }
 	SRomBank* rom = (SRomBank*)PA2VA(superPhys + KRomTableOffset);
 	rom[0].iBase = urPhys; rom[0].iSize = KUserRomSize; rom[0].iLinBase = KRomLinearBase;
-	const u64 mapPhys = AllocAndMap(KPageInfoMap, KPageSize, KPermKernel);
+	const TUint mapSize = (TUint)(((KPageInfoLinearEnd - KPageInfoLinearBase) >> KPageShift) >> 3);	// a bit for each page of the window
+	const u64 mapPhys = AllocAndMap(KPageInfoMap, mapSize, KPermKernel);
 	const TUint blockShift = 24 - KPageInfoShift;
 	for (TInt b = -2; b < ExtraBanks; ++b)
 		{
 		if (b == -2 && PorfEnd <= PorfBase) continue;
 		const u64 lo = b == -2 ? PorfBase : b < 0 ? BankBase : ExtraBase[b], hi = b == -2 ? PorfEnd : b < 0 ? BankEnd : ExtraEnd[b];
 		const u64 first = lo >> blockShift, last = (hi - 1) >> blockShift;
-		if (KPageInfoLinearBase + ((last + 1) << KPageShift) > KPageInfoLinearEnd || (last >> 3) >= KPageSize)
+		if (KPageInfoLinearBase + ((last + 1) << KPageShift) > KPageInfoLinearEnd || (last >> 3) >= mapSize)
 			Die("RAM beyond the page-info window");
 		for (u64 n = first; n <= last; ++n)
 			((TUint8*)PA2VA(mapPhys))[n >> 3] |= (TUint8)(1u << (n & 7));
