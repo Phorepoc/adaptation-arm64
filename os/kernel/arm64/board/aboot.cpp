@@ -675,7 +675,7 @@ static u64 AllocPages(TUint aCount)
 
 // Permissions = what Mmu::BlankPte (xa_mmu.cpp) composes for the same memory, so ClaimInitialPages agrees.
 const TEntry KPermPde	 = KPdePtePresent|KDescTableOrPage;
-const TEntry KPermKernel = KPdePtePresent|KDescTableOrPage|KPdePteAccessed|KDescInnerShareable|KDescUXN
+const TEntry KPermKernel = KPdePtePresent|KDescTableOrPage|KPdePteAccessed|KDescInnerShareable|KDescUXN|KDescPXN
 							|KPdePteWrite|KDescAttrNormal;
 const TEntry KPermHw	 = KPdePtePresent|KDescTableOrPage|KPdePteAccessed|KDescUXN|KDescPXN|KPdePteWrite|KDescAttrDevice;
 
@@ -788,6 +788,7 @@ struct SRecords
 __ASSERT_COMPILE(sizeof(SSuperPageBase) <= 0x800);	// KMachineConfigLinAddr = super page + 0x800
 
 extern "C" const TUint8 _binary_romfiles_bin_start[] __attribute__((weak)), _binary_romfiles_bin_end[] __attribute__((weak));
+extern "C" const char __code_end[], __const_end[];	// link.ld: the end of the code, of the constants
 extern "C" const char __romfiles_end[];		// link.ld: the end of the PORF list, after the image's _end
 #include "p64rom.inc"		// kernel-lp64: the LP64 ROM builder
 
@@ -899,7 +900,13 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 	}
 
 	// ---- ROM, super + CPU pages, page-table info, page-array segment, devices
-	MapContiguous(romLin, romPhys, romSize, KPermKernel & ~(TEntry)KDescUXN);
+	{
+	const TEntry KPermConst = (KPermKernel & ~(TEntry)KPdePteWrite) | KDescReadOnly;
+	const u64 code = (u64)(__code_end - _start), constant = (u64)(__const_end - _start);
+	MapContiguous(romLin, romPhys, code, KPermConst & ~(TEntry)KDescPXN);
+	MapContiguous(romLin + code, romPhys + code, constant - code, KPermConst);
+	MapContiguous(romLin + constant, romPhys + constant, romSize - constant, KPermKernel);
+	}
 	const u64 superPhys = AllocAndMap(KSuperPageLinAddr, KSuperCpuPages << KPageShift, KPermKernel);
 	AllocAndMap(KPageArraySegmentBase, KPageSize, KPermKernel);
 	for (const SBoardMap& m : KBoardMaps)

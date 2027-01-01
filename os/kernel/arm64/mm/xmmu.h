@@ -124,12 +124,15 @@ enum TPteType
 	{
 	EPteTypeUserAccess		= EUser,
 	EPteTypeWritable		= EReadWrite,
-	EPteTypeGlobal			= 1<<2,
-	ENumPteTypes			= 8
+	EPteTypeExecutable		= EExecute,
+	EPteTypeGlobal			= 1<<3,
+	ENumPteTypes			= 16
 	};
 
 __ASSERT_COMPILE(EPteTypeUserAccess==(1<<0));
 __ASSERT_COMPILE(EPteTypeWritable==(1<<1));
+__ASSERT_COMPILE(EPteTypeExecutable==(1<<2));
+#define MMU_SUPPORTS_EXECUTE_NEVER
 
 FORCE_INLINE TUint Mmu::PdeType(TMemoryAttributes /*aAttributes*/)
 	{
@@ -139,7 +142,7 @@ FORCE_INLINE TUint Mmu::PdeType(TMemoryAttributes /*aAttributes*/)
 FORCE_INLINE TUint Mmu::PteType(TMappingPermissions aPermissions, TBool aGlobal)
 	{
 	__NK_ASSERT_DEBUG(aPermissions&EUser || aGlobal);
-	TUint pteType =	(aPermissions&(EUser|EReadWrite));
+	TUint pteType =	(aPermissions&(EUser|EReadWrite|EExecute));
 	if(aGlobal)
 		pteType |= EPteTypeGlobal;
 	__NK_ASSERT_DEBUG(pteType<ENumPteTypes);
@@ -148,13 +151,13 @@ FORCE_INLINE TUint Mmu::PteType(TMappingPermissions aPermissions, TBool aGlobal)
 
 FORCE_INLINE TBool Mmu::CheckPteTypePermissions(TUint aPteType, TUint aAccessPermissions)
 	{
-	aAccessPermissions &= EUser|EReadWrite;
+	aAccessPermissions &= EUser|EReadWrite|EExecute;
 	return (aPteType&aAccessPermissions)==aAccessPermissions;
 	}
 
 FORCE_INLINE TMappingPermissions Mmu::PermissionsFromPteType(TUint aPteType)
 	{
-	return (TMappingPermissions)(aPteType&(EPteTypeUserAccess|EPteTypeWritable));
+	return (TMappingPermissions)(aPteType&(EPteTypeUserAccess|EPteTypeWritable|EPteTypeExecutable));
 	}
 
 extern void UserWriteFault(TLinAddr aAddr);

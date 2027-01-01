@@ -183,7 +183,11 @@ TPde Mmu::BlankPde(TMemoryAttributes) { return KPdeForBlankPageTable; }
 TPte Mmu::BlankPte(TMemoryAttributes aAttributes, TUint aPteType)
 	{
 	TPte pte = KPteNormal;
+	// as on 32-bit ARM: memory is executed only if it was made for code (RChunk::CreateLocalCode() for a program that makes its own), and
+	// what a program can reach is never executed by the kernel
 	pte |= (aPteType&EPteTypeUserAccess) ? (KPdePteUser|KDescPXN) : KDescUXN;
+	if (!(aPteType&EPteTypeExecutable))
+		pte |= KDescUXN|KDescPXN;
 	pte |= (aPteType&EPteTypeWritable) ? KPdePteWrite : KDescReadOnly;
 	if (!(aPteType&EPteTypeGlobal))
 		pte |= KDescNotGlobal;
@@ -435,6 +439,27 @@ TInt Arm64_PageFault(TLinAddr aPc, TUint64 aEsr, TLinAddr aAddr, TAny* aContext)
 	if (kind != 0x04 && !(kind == 0x0c && write))
 		return KErrUnknown;			// not a translation fault, nor a write without the permission: no page to bring back
 	return TheMmu.HandlePageFault(aPc, aAddr, write ? EUser|EReadWrite : EUser, aContext);
+	}
+
+// Says at the start how many pages can be written and executed: 0 is right, a program's chunks for code come later
+static TInt WritableCode(const TPde* aPd)
+	{
+	TInt n = 0;
+	for (TInt i = 0; i < (TInt)(KPageDirectorySize / sizeof(TPde)); ++i)
+		{
+		if (!(aPd[i] & KPdePtePresent) || Mmu::PdeMapsSection(aPd[i]))
+			continue;
+		const TPte* const pt = Mmu::PageTableFromPde(aPd[i]);
+		for (TInt j = 0; pt && j < KChunkSize / KPageSize; ++j)
+			if ((pt[j] & KPdePtePresent) && !(pt[j] & KDescReadOnly) && (pt[j] & (KDescUXN|KDescPXN)) != (KDescUXN|KDescPXN))
+				++n;
+		}
+	return n;
+	}
+void Arm64_TellProtection()
+	{
+	Kern::Printf("[protect] pages that are writable and can be executed: %d of the kernel, %d shared between programs",
+		WritableCode(Mmu::PageDirectory(KNumOsAsids)), WritableCode(Mmu::PageDirectory(KKernelOsAsid)));
 	}
 
 // ---- RAM above 4 GB check: called from A::Init3. Reports the free RAM the

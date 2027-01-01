@@ -15,7 +15,11 @@ SECTIONS {
     . = PHE_BOOTCFG_OFF ? PHE_LOAD_VA + PHE_BOOTCFG_OFF : .;
     .bootcfg : { __bootcfg = .; . += PHE_BOOTCFG_OFF ? 8 : 0; }
     .text : { *(.text*) }
+    . = ALIGN(4096);
+    __code_end = .;     /* up to here the kernel can be executed (aboot.cpp) ... */
     .rodata : { *(.rodata*) }
+    . = ALIGN(4096);
+    __const_end = .;    /* ... and up to here not be written */
     .init_array : { __init_array_start = .; KEEP(*(SORT(.init_array.*))) KEEP(*(.init_array)) __init_array_end = .; }
     .data : { *(.data*) }
     . = ALIGN(4096);
