@@ -92,7 +92,7 @@ CXX="${TC}g++ -mcpu=${MCPU:-cortex-a53} -mno-outline-atomics -ffreestanding -fno
      -fno-exceptions -fno-rtti -fno-lifetime-dse -fno-strict-aliasing -fno-delete-null-pointer-checks \
      -w -mgeneral-regs-only -O2 -mcmodel=small"
 DEFS="-D__CPU_ARM64 -D__GCC32__ -D__EPOC32__ -D__SYMBIAN32__ -D__KERNEL_MODE__ -D__IN_KERNEL__ -D_UNICODE \
-      -D__SMP__ -DMONITOR_THREAD_CPU_TIME -D__MEMMODEL_FLEXIBLE__ -DMM_FLEXIBLE"
+      -D__SMP__ -DMONITOR_THREAD_CPU_TIME -D__MEMMODEL_FLEXIBLE__ -DMM_FLEXIBLE -D__DEMAND_PAGING__"
 [ -z "$BOARD_HEADER" ] || DEFS="$DEFS -DPHE_ABOOT_BOARD=$(basename "$BOARD_HEADER") -I$(dirname "$BOARD_HEADER") $BOARD_DEFS"
 case "${BOOTCFG_OFF:-0}" in 0|0x0) ;; *) DEFS="$DEFS -DPHE_BOOTCFG_OFF=$BOOTCFG_OFF" ;; esac	# the board code reads the word at __bootcfg
 [ -z "$TIER" ] || DEFS="$DEFS -DARM64_HEADLESS=$TL -I$PHOREPOC_CORE/os/src/phemon"
@@ -149,7 +149,8 @@ $(echo "$PHOREPOC_KERNEL_ADDONS" | tr '|' '\n')
 ADDONS
 fi
 # the local-media stack, unmodified, entry points renamed (started by board/am_media.cpp)
-MED="-I $EKA/drivers/locmedia -I $EKA/drivers/locmedia/traces -I $EKA/include/drivers"
+# __DEMAND_PAGING__ (DEFS) is for the kernel itself: with it the media drivers would be built for paging from a disk, which no image does (and locmedia.cpp cuts an address)
+MED="-I $EKA/drivers/locmedia -I $EKA/drivers/locmedia/traces -I $EKA/include/drivers -U__DEMAND_PAGING__"
 if [ "$TL" != 1 ]; then
 cc "$OBJ/k" "$MED -DInitExtension=InitExtension_locmedia -DKernelModuleEntry=KernelModuleEntry_locmedia -DCreateLogicalDevice=CreateLogicalDevice_locmedia" "$EKA/drivers/locmedia/locmedia.cpp"
 cc "$OBJ/k" "$MED" "$EKA/drivers/locmedia/dmasupport.cpp"

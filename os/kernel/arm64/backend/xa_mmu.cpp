@@ -35,11 +35,27 @@ void DoInvalidateTLBForPage(TLinAddr aLinAddrAndAsid)
 	}
 void DoInvalidateTLB()
 	{ __asm__ __volatile__("dsb ishst; tlbi vmalle1; dsb ish; isb" ::: "memory"); }
+// Threads that are copying between two programs (DMemModelThread::Alias), on all CPUs; changed under the MMU lock.
+static volatile TInt LiveAliases;
+// A thread on any CPU may be copying to or from the page at the alias of its page table, which has the same offset in its chunk.
+// The caller's DSB ISH orders the change of the entry before this read; Alias() counts itself in before it uses the entry.
+static inline void InvalidateAliasesOfPage(TLinAddr aLinAddr)
+	{
+	if (!LiveAliases)
+		return;
+	for (TInt i = NKern::NumberOfCpus() - 1; i >= 0; --i)
+		{
+		const TLinAddr a = KIPCAlias + ((TLinAddr)i << KChunkShift) + (aLinAddr & KChunkMask);
+		__asm__ __volatile__("tlbi vaae1is, %0" : : "r"((a >> KPageShift) & 0xFFFFFFFFFFFul) : "memory");
+		}
+	__asm__ __volatile__("dsb ish; isb" ::: "memory");
+	}
 void InvalidateTLBForPage(TLinAddr aLinAddrAndAsid)
 	{
 	__asm__ __volatile__("dsb ishst; tlbi vae1is, %0; dsb ish; isb" : : "r"(TlbiArg(aLinAddrAndAsid)) : "memory");
 	if (InUserWindow(aLinAddrAndAsid))
 		__asm__ __volatile__("dsb ishst; tlbi vae1is, %0; dsb ish; isb" : : "r"(TlbiArg(aLinAddrAndAsid - ((TLinAddr)1 << 32))) : "memory");
+	InvalidateAliasesOfPage(aLinAddrAndAsid);
 	}
 void InvalidateTLB()
 	{ __asm__ __volatile__("dsb ishst; tlbi vmalle1is; dsb ish; isb" ::: "memory"); }
@@ -354,6 +370,8 @@ TInt DMemModelThread::Alias(TLinAddr aAddr, DMemModelProcess* aProcess, TInt aSi
 			TheMmu.iAliasList.Add(&iAliasLink);
 			__NK_ASSERT_DEBUG(iCpuRestoreCookie==-1);
 			iCpuRestoreCookie = NKern::FreezeCpu();
+			++LiveAliases;
+			__asm__ __volatile__("dsb ish" ::: "memory");		// before the alias is used (InvalidateAliasesOfPage)
 			}
 		iAliasPde = pde;
 		iAliasProcess = aProcess;
@@ -391,6 +409,7 @@ void DMemModelThread::DoRemoveAlias(TLinAddr aAddr)
 	*iAliasPdePtr = KPdeUnallocatedEntry;
 	SinglePdeUpdated(iAliasPdePtr);
 	LocalInvalidateAliasPage(aAddr);
+	--LiveAliases;		// after the last entry of the alias is gone
 	iAliasLink.Deque();
 	__NK_ASSERT_DEBUG(iCpuRestoreCookie>=0);
 	NKern::EndFreezeCpu(iCpuRestoreCookie);
@@ -401,6 +420,22 @@ void DMemModelThread::DoRemoveAlias(TLinAddr aAddr)
 	NKern::ThreadLeaveCS();
 	}
 void DMemModelThread::RestoreAddressSpace() {}
+
+// An access that met a page which is not there, or may not be written at the moment: the memory of a program is taken away for
+// as long as its page is moved to another place in RAM (DMovableMemoryManager::MovePage). KErrNone = the page is back, repeat
+// the access. As kernel/memmodel/epoc/flexible/mmu/arm/xmmu.cpp M::DemandPagingFault decides it. Interrupts on, no kernel lock.
+TInt Arm64_PageFault(TLinAddr aPc, TUint64 aEsr, TLinAddr aAddr, TAny* aContext)
+	{
+	const TUint ec = (TUint)(aEsr >> 26) & 0x3f;
+	const TBool fetch = ec == 0x20 || ec == 0x21;
+	if (!fetch && ec != 0x24 && ec != 0x25)
+		return KErrUnknown;			// not an instruction or data abort
+	const TUint kind = (TUint)aEsr & 0x3c;
+	const TBool write = !fetch && (aEsr & 0x140) == 0x40;		// WnR, which cache maintenance (CM) sets as well
+	if (kind != 0x04 && !(kind == 0x0c && write))
+		return KErrUnknown;			// not a translation fault, nor a write without the permission: no page to bring back
+	return TheMmu.HandlePageFault(aPc, aAddr, write ? EUser|EReadWrite : EUser, aContext);
+	}
 
 // ---- RAM above 4 GB check: called from A::Init3. Reports the free RAM the
 // allocator holds (in pages: Kern::FreeRamInBytes saturates at 2 GB for the TInt user ABI), then allocates 1 MB

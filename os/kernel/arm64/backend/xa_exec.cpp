@@ -267,6 +267,36 @@ static TBool UserWritable(TLinAddr aAddr)
 	return !(par & 1);
 	}
 
+TInt Arm64_PageFault(TLinAddr aPc, TUint64 aEsr, TLinAddr aAddr, TAny* aContext);		// xa_mmu.cpp
+
+TInt M::DemandPagingFault(TAny* aExceptionInfo)
+	{
+	const TArm64ExcInfo& x = *(const TArm64ExcInfo*)aExceptionInfo;
+	return Arm64_PageFault((TLinAddr)x.iFrame->iElr, x.iEsr, (TLinAddr)x.iFar, aExceptionInfo);
+	}
+
+// An abort of a program, before anything else is done about it: ETrue = its page is back, repeat the instruction.
+// A 32-bit program (SoP64) sees its memory at the addresses below 4 GB.
+static TBool UserPageFault(SA64UserFrame* aF, TUint64 aEsr)
+	{
+	TArm64ExcInfo x;
+	x.iFrame = aF;
+	x.iEsr = aEsr;
+	__asm__ __volatile__("mrs %0, far_el1" : "=r"(x.iFar));
+	if (x.iFar < KUserWindowBase && (TheCurrentThread->iOwningProcess->iAttributes & DProcess::ESop64))
+		x.iFar += KUserWindowBase;
+	__asm__ __volatile__("msr daifclr, #2" : : : "memory");
+	const TBool back = M::DemandPagingFault(&x) == KErrNone;
+	__asm__ __volatile__("msr daifset, #2" : : : "memory");
+	return back;
+	}
+
+// the same for memory that may be away for a moment, its page being moved (ESR as of a write from EL0 that met no page)
+static TBool UserStackWritable(TLinAddr aAddr)
+	{
+	return UserWritable(aAddr) || Arm64_PageFault(0, (0x24ul << 26) | 0x47, aAddr, NULL) == KErrNone;
+	}
+
 void Exc::Dispatch(TAny* aPtr, NThread*)
 	{
 	TArm64ExcInfo& x = *(TArm64ExcInfo*)aPtr;
@@ -302,7 +332,7 @@ void Exc::Dispatch(TAny* aPtr, NThread*)
 			// the record goes below the user sp; after a stack overflow (the usual fault) that page is not
 			// mapped. Probe both ends as EL0 writes first; unwritable -> as the real kernel ends up: the thread
 			// gets no handler call, and the exception takes the unhandled path below
-			if (!UserWritable(block) || !UserWritable(block + sizeof(info) - 1))
+			if (!UserStackWritable(block) || !UserStackWritable(block + sizeof(info) - 1))
 				{
 				NKern::LockSystem();
 				goto unhandled;
@@ -346,6 +376,16 @@ extern "C" TInt el1_abort(SA64UserFrame* aF)
 	x.iFrame = aF;
 	__asm__ __volatile__("mrs %0, esr_el1" : "=r"(x.iEsr));
 	__asm__ __volatile__("mrs %0, far_el1" : "=r"(x.iFar));
+	// the kernel copies from or to a program whose page is being moved: wait for the page and repeat the access
+	if (!K::Initialising && !(aF->iSpsr & 0x80) && NKern::CurrentContext() == NKern::EThread && !NKern::KernelLocked()
+			&& (!NKern::HeldFastMutex() || TheCurrentThread->iPagingExcTrap))
+		{
+		__asm__ __volatile__("msr daifclr, #2" : : : "memory");
+		const TInt r = M::DemandPagingFault(&x);
+		__asm__ __volatile__("msr daifset, #2" : : : "memory");		// the way back loads ELR_EL1 and SPSR_EL1
+		if (r == KErrNone)
+			return 1;
+		}
 	if (aF->iElr >= (TUint64)a64_safe_copy_start && aF->iElr < (TUint64)a64_safe_copy_fault)
 		{
 		aF->iX[0] = x.iFar ? x.iFar : 1;		// NULL would mean "copied"
@@ -617,6 +657,8 @@ extern "C" void el0_sync(SA64UserFrame* aF)
 		}
 	if (ec != 0x15)		// not SVC64
 		{
+		if (UserPageFault(aF, esr))
+			return;
 		if (ec == 0x3c && Sop64XlateTrap && (TheCurrentThread->iOwningProcess->iAttributes & DProcess::ESop64))
 			{
 			__asm__ __volatile__("msr daifclr, #2" : : : "memory");
@@ -1151,6 +1193,8 @@ extern "C" void el0_sync32(SA64UserFrame* aF)
 		Sop64Svc32(aF, insn & 0xffffffu, esr);
 		return;
 		}
+	if (UserPageFault(aF, esr))
+		return;
 	if (Sop64TestSvc(0xffffffffu, esr))	// the S2 test ends on anything else (reports it)
 		return;
 	{
