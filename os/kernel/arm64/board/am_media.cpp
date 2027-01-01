@@ -31,12 +31,20 @@ TInt InitExtension_surfmgr() __attribute__((weak));				// NGA: the 2010 surface 
 DLogicalDevice* CreateLogicalDevice_surfmgr() __attribute__((weak));
 TInt InitExtension_sgext() __attribute__((weak));				// NGA: the Graphics Resource sg extension (sgextension.cpp)
 DLogicalDevice* CreateLogicalDevice_sgdev() __attribute__((weak));	// and its sgdevice LDD (sgdevice.cpp)
+DLogicalDevice* CreateLogicalDevice_enet() __attribute__((weak));	// headless tier network: the board's network card (Ethernet LDD + PDD)
+DPhysicalDevice* CreatePhysicalDevice_enet() __attribute__((weak));
+DLogicalDevice* CreateLogicalDevice_pipe() __attribute__((weak));	// and the pipe driver (drivers/pipe/dpipe.cpp)
 // kernel-lp64's ROM builder (p64rom.inc): the factory of a kind-3 ROM entry, by the 32-bit ROM's ids (pdk
 // make_phorepoc_rom.sh --builtin-device): 9 = surfacemanagerdriver.ldd when the board links the surface manager in.
 // It runs from kmain_high, with the kernel mapped (no boot-hook section needed, unlike x64).
 extern "C" TLinAddr Lp64BuiltinDevice(TUint32 aId)
 	{
 	if (aId == 9) return (TLinAddr)&CreateLogicalDevice_surfmgr;
+#if ARM64_HEADLESS >= 3		// a full image's board installs its own at the start: 1 = enet.ldd, 2 = ethernet.pdd, 8 = pipelib.ldd
+	if (aId == 1) return (TLinAddr)&CreateLogicalDevice_enet;
+	if (aId == 2) return (TLinAddr)&CreatePhysicalDevice_enet;
+	if (aId == 8) return (TLinAddr)&CreateLogicalDevice_pipe;
+#endif
 	return 0;
 	}
 
