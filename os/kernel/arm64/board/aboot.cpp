@@ -719,11 +719,19 @@ const TUint32 KInitStackSize	= 0x4000;
 #ifndef ARM64_KHEAP_MIN		// the kernel heap at boot and its reserved size (recipes/kernel.sh KHEAP_MIN / KHEAP_MAX)
 #define ARM64_KHEAP_MIN 0x00100000
 #endif
-#ifndef ARM64_KHEAP_MAX
-#define ARM64_KHEAP_MAX 0x01000000
+#ifndef ARM64_KHEAP_MAX		// 0 = by the RAM of the machine
+#define ARM64_KHEAP_MAX 0
 #endif
 const TUint32 KHeapSizeMin		= ARM64_KHEAP_MIN;
-const TUint32 KHeapSizeMax		= ARM64_KHEAP_MAX;
+// How far the kernel heap may grow: a sixteenth of the RAM, from 16 to 256 MB. Only addresses are set aside for it. What a program
+// reserves is booked here in one bit for each page (200 GB take 6.5 MB), so a fixed size would limit large machines.
+static TUint32 KernelHeapMax(u64 aRam)
+	{
+	if (ARM64_KHEAP_MAX)
+		return ARM64_KHEAP_MAX;
+	const u64 m = (aRam >> 4) & ~(u64)0xFFFFF;
+	return m < 0x01000000 ? 0x01000000 : m > 0x10000000 ? 0x10000000 : (TUint32)m;
+	}
 const TUint32 KSvDataSize		= KPageSize;	// .data/.bss stay in the image; one page keeps the kernel's data region non-empty
 // The bootstrap allocates its own pages below PA 2 GB (its linear map reaches only that far); the kernel gets the
 // whole bank up to the RAM top (RAM above 4 GB).
@@ -898,6 +906,9 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 		MapContiguous(m.iVa, m.iPa, m.iSize, m.iNormal ? KPermKernel : KPermHw);
 
 	// ---- kernel data + initial stack + initial heap at KKernelDataBase
+	u64 ramBytes = BankEnd - BankBase;
+	for (TInt b = 0; b < ExtraBanks; ++b) ramBytes += ExtraEnd[b] - ExtraBase[b];
+	const TUint32 heapMax = KernelHeapMax(ramBytes);
 	u64 heap = ((BankEnd - BankBase) >> (KPageShift - 1)) + 24*1024;
 	if (heap < KHeapSizeMin) heap = KHeapSizeMin;
 	heap = (heap + KPageMask) & ~(u64)KPageMask;
@@ -921,6 +932,7 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 	}
 #else
 	ram[nb].iBase = BankBase; ram[nb].iSize = BankEnd - BankBase; ++nb;	// then the further banks; {0,0} ends the list
+#endif
 	for (TInt b = 0; b < ExtraBanks; ++b)
 		{ ram[nb].iBase = ExtraBase[b]; ram[nb].iSize = ExtraEnd[b] - ExtraBase[b]; ++nb; }
 	SRomBank* rom = (SRomBank*)PA2VA(superPhys + KRomTableOffset);
@@ -951,7 +963,7 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 	rh.iUncompressedSize = (TUint32)KUserRomSize;
 	rh.iRomHeaderSize = sizeof(TRomHeader);
 	rh.iKernDataAddress = kernData;
-	rh.iKernelLimit = (kernData + KSvDataSize + KInitStackSize + KHeapSizeMax + 0xFFFFFu) & ~(TLinAddr)0xFFFFFu;
+	rh.iKernelLimit = (kernData + KSvDataSize + KInitStackSize + heapMax + 0xFFFFFu) & ~(TLinAddr)0xFFFFFu;
 	rh.iTotalSvDataSize = KSvDataSize;
 	rh.iPrimaryFile = RomVa(&rec.iPrimaryEntry);
 	rh.iVariantFile = RomVa(&rec.iVariantEntry);
@@ -968,7 +980,7 @@ extern "C" void kmain_high(u64 dtb_pa, u64 entry_el)
 	k.iCodeSize = k.iTextSize = (TUint32)romSize;
 	k.iDataBssLinearBase = kernData;
 	k.iTotalDataSize = KSvDataSize;
-	k.iHeapSizeMin = (TInt)heap; k.iHeapSizeMax = KHeapSizeMax; k.iStackSize = KInitStackSize;
+	k.iHeapSizeMin = (TInt)heap; k.iHeapSizeMax = (TInt)heapMax; k.iStackSize = KInitStackSize;
 	k.iFlags = KRomImageFlagPrimary;
 	k.iExportDir = (TLinAddr)EkernExportDir;		// for the loader: a driver file imports the kernel by ordinal
 	k.iExportDirCount = (TInt)EkernExportDirCount;
